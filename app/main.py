@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta
 
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -12,9 +15,6 @@ from app import crud, dependencies, models, schemas
 from app.crud import pwd_context
 from app.routers import items
 from app.utils.config import config
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 
 SECRET_KEY = config["SECRET_KEY"]
 ALGORITHM = config["ALGORITHM"]

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "api.speechmatic.ai"
+version = "0.1.1"
+description = "A FastAPI project that provides a RESTful API for managing resources."
+authors = [
+    { name="Faria Azim", email="faria.azim@speechmatic.ai" }
+]
+dependencies = [
+    "fastapi",
+    "slowapi",
+    "uvicorn",
+    "sqlalchemy",
+    "mysqlclient",
+    "pymysql",
+    "pydantic",
+    "pytest",
+    "python-jose[cryptography]",
+    "passlib[bcrypt]",
+    "pyyaml",
+    "python-multipart"
+]

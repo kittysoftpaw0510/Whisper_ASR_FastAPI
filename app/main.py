@@ -10,6 +10,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from app import crud, dependencies, models, schemas
 from app.crud import pwd_context
@@ -52,6 +53,12 @@ app.add_middleware(
 
 # Add SlowAPI middleware
 app.add_middleware(SlowAPIMiddleware)
+
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["*"],
+    max_request_size=config["MAX_REQUEST_SIZE"]
+)
 
 
 @app.exception_handler(Exception)
@@ -114,9 +121,11 @@ def login_for_access_token(
 
 
 @app.get("/")
+@app.include_router(translate.router, dependencies=[Depends(get_current_user)])
 @limiter.limit(config["RATE_LIMIT"])
 def read_root(request: Request):
     return {"message": "Welcome to the FastAPI application!"}
 
 
 app.include_router(items.router, dependencies=[Depends(get_current_user)])
+

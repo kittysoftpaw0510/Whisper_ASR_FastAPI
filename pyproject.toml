@@ -22,4 +22,5 @@ dependencies = [
     "passlib[bcrypt]",
     "pyyaml",
     "python-multipart"
+    "speechmatic-linguist @ git+ssh://git@gitlab.com/speechmatic.ai/speechmatic-linguist.git"
 ]

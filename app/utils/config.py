@@ -20,5 +20,8 @@ def load_config():
         except yaml.YAMLError as e:
             raise ValueError(f"Error parsing config.yaml: {e}")
 
+    config["MAX_REQUEST_SIZE"] = int(os.getenv("MAX_REQUEST_SIZE", 1048576000))
+    return config
+
 
 config = load_config()

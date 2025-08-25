@@ -140,5 +140,5 @@ dist/
 #Secret files
 config.yaml
 
-models
-temp_files
+/models/
+/temp_files/

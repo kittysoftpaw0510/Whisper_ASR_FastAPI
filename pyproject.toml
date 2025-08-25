@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "api.speechmatic.ai"
-version = "0.1.1"
+version = "1.0.0"
 description = "A FastAPI project that provides a RESTful API for managing resources."
 authors = [
     { name="Faria Azim", email="faria.azim@speechmatic.ai" }

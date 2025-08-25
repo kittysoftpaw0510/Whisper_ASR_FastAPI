@@ -1,3 +1,6 @@
+import sys
+sys.path.insert(0, '/app')
+
 from datetime import datetime, timedelta
 
 from fastapi import Depends, FastAPI, HTTPException, Request

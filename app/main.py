@@ -15,7 +15,9 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from app import crud, dependencies, models, schemas
 from app.crud import pwd_context
 from app.routers import items
+from app.routers import transcribe
 from app.utils.config import config
+from app.services.transcription_service import TranscriptionService
 
 SECRET_KEY = config["SECRET_KEY"]
 ALGORITHM = config["ALGORITHM"]
@@ -30,6 +32,9 @@ app = FastAPI(
         "email": "faria.azim@speechmatic.ai",
     },
 )
+
+# Service for transcrive
+transcription_service = TranscriptionService()  
 
 # Rate Limiter
 limiter = Limiter(key_func=get_remote_address)
@@ -57,7 +62,7 @@ app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(
     TrustedHostMiddleware,
     allowed_hosts=["*"],
-    max_request_size=config["MAX_REQUEST_SIZE"]
+    # max_request_size=config["MAX_REQUEST_SIZE"]
 )
 
 
@@ -121,11 +126,11 @@ def login_for_access_token(
 
 
 @app.get("/")
-@app.include_router(translate.router, dependencies=[Depends(get_current_user)])
 @limiter.limit(config["RATE_LIMIT"])
 def read_root(request: Request):
     return {"message": "Welcome to the FastAPI application!"}
 
-
+app.include_router(transcribe.router)
+# app.include_router(translate.router, dependencies=[Depends(get_current_user)])
 app.include_router(items.router, dependencies=[Depends(get_current_user)])
 

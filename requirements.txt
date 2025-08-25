@@ -1,0 +1,24 @@
+fastapi
+uvicorn
+pydantic
+sqlalchemy
+# psycopg2-binary==2.9.3
+typing_extensions
+torch
+torchvision
+openai-whisper
+transformers
+sentencepiece
+numpy
+scipy
+scikit-learn
+pandas
+matplotlib
+seaborn
+python-jose
+slowapi
+passlib
+pymysql
+python-multipart
+soundfile
+resampy

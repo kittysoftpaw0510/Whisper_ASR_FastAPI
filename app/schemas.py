@@ -1,4 +1,5 @@
 from pydantic import BaseModel
+from typing import Union
 
 
 class ItemBase(BaseModel):
@@ -23,7 +24,7 @@ class Token(BaseModel):
 
 
 class TokenData(BaseModel):
-    username: str | None = None
+    username: Union[str, None] = None  # type: str | None = None
 
 
 class UserCreate(BaseModel):

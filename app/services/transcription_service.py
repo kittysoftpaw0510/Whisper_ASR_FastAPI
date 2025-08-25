@@ -1,37 +1,92 @@
+import os
+import time
+import torch
 import soundfile as sf
 import resampy
-import torch
-import time
-import os
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
 from app.utils.model.model_download import ensure_download_models
 
 TEMP_FILE_DIR = "temp_files"
 os.makedirs(TEMP_FILE_DIR, exist_ok=True)
 
+# Default device
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+# Determine if vLLM is available (Linux GPU environment)
+try:
+    if DEVICE.startswith("cuda"):
+        from vllm import InferenceEngine
+        USE_VLLM = True
+        print("vLLM is available: will use GPU inference")
+    else:
+        USE_VLLM = False
+        print("CPU environment detected: using PyTorch Whisper")
+except ImportError:
+    USE_VLLM = False
+    print("vLLM not installed or unavailable: using PyTorch Whisper")
+
+
 class TranscriptionService:
     def __init__(self):
         self.models = {}
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.MODEL_SIZES = ["tiny", "medium", "large-v2"]
+        self.MODEL_SIZES = ["tiny"]
+        # self.MODEL_SIZES = ["tiny", "medium", "large-v2"]
         self.MODEL_PATHS = {name: f"models/whisper-{name}" for name in self.MODEL_SIZES}
-        ensure_download_models(self.MODEL_SIZES)
-        self.load_models()
 
-    def load_models(self):
+        # Ensure models exist
+        ensure_download_models(self.MODEL_SIZES)
+
+        if USE_VLLM:
+            self.load_vllm_engines()
+        else:
+            self.load_pytorch_models()
+
+    def get_device_for_model(self, model_name):
+        """
+        Assign device per model:
+        - Local CPU → cpu
+        - Cloud GPU → medium=cuda:1, large=cuda:0, tiny=default DEVICE
+        """
+        if DEVICE == "cpu":
+            return "cpu"
+        if model_name == "medium":
+            return "cuda:1"
+        if model_name == "large-v2":
+            return "cuda:0"
+        return DEVICE
+
+    # ---------- PyTorch Whisper ----------
+    def load_pytorch_models(self):
         for name, path in self.MODEL_PATHS.items():
             if not os.path.exists(path):
                 raise FileNotFoundError(f"Model {name} not found at {path}")
-            print(f"Loading {name} model...")
+            print(f"Loading PyTorch Whisper model {name} on {self.get_device_for_model(name)}")
             processor = WhisperProcessor.from_pretrained(path)
             model = WhisperForConditionalGeneration.from_pretrained(path)
-            model = model.to(self.device)
+            model.to(self.get_device_for_model(name))
             model.eval()
-            self.models[name] = (processor, model)
+            self.models[name] = {"processor": processor, "model": model}
 
+    # ---------- vLLM Engines ----------
+    def load_vllm_engines(self):
+        for name, path in self.MODEL_PATHS.items():
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"Model {name} not found at {path}")
+            device = self.get_device_for_model(name)
+            print(f"Loading vLLM engine {name} on {device}...")
+            processor = WhisperProcessor.from_pretrained(path)
+            engine = InferenceEngine(
+                models=[path],
+                device=device,
+                tensor_parallel_size=1
+            )
+            self.models[name] = {"processor": processor, "engine": engine}
+
+    # ---------- Transcription ----------
     async def transcribe(self, file, model_size="tiny"):
         response = {"success": False, "text": None, "error": None}
         temp_file = f"{TEMP_FILE_DIR}/temp_audio_{time.time()}.wav"
+
         try:
             # Save uploaded file
             audio_bytes = await file.read()
@@ -42,33 +97,33 @@ class TranscriptionService:
             audio_array, sr = sf.read(temp_file)
             if sr != 16000:
                 audio_array = resampy.resample(audio_array, sr, 16000)
+            if audio_array.ndim > 1:
+                audio_array = audio_array.mean(axis=1)
             sf.write(temp_file, audio_array, 16000)
 
-            # Load audio for HF model
+            # Reload processed audio
             audio_array, sr = sf.read(temp_file)
-            processor, model = self.models[model_size]
-            inputs = processor(audio_array, sampling_rate=sr, return_tensors="pt")
+            model_entry = self.models[model_size]
+            processor = model_entry["processor"]
 
-            # Move to GPU if available
-            if torch.cuda.is_available():
-                inputs = {k: v.to("cuda") for k, v in inputs.items()}
-
-            # Attention mask
-            attention_mask = torch.ones_like(inputs["input_features"])
-
-            # Generation config
-            generation_config = {
-                "begin_suppress_tokens": [0, 1, 2],
-                "attention_mask": attention_mask,
-            }
-
-            # Generate transcription
-            with torch.no_grad():
-                predicted_ids = model.generate(
-                    inputs["input_features"],
-                    **generation_config,
-                )
-            result = processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]
+            if USE_VLLM:
+                # vLLM inference
+                engine = model_entry["engine"]
+                inputs = processor(audio_array, sampling_rate=sr, return_tensors="pt")["input_features"]
+                if DEVICE != "cpu":
+                    inputs = inputs.to(self.get_device_for_model(model_size))
+                outputs = engine.generate(inputs)
+                result = processor.batch_decode(outputs, skip_special_tokens=True)[0]
+            else:
+                # PyTorch Whisper inference
+                model = model_entry["model"]
+                device = self.get_device_for_model(model_size)
+                inputs = processor(audio_array, sampling_rate=sr, return_tensors="pt")
+                for k in inputs:
+                    inputs[k] = inputs[k].to(device)
+                with torch.no_grad():
+                    predicted_ids = model.generate(inputs["input_features"])
+                result = processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]
 
             response.update({"success": True, "text": result})
 

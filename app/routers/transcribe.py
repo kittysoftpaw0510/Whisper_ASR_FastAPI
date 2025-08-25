@@ -8,7 +8,10 @@ transcription_service = TranscriptionService()
 @router.get("/status")
 async def status():
     """Check API health and loaded models"""
-    return {"status": "ok", "models_loaded": list(transcription_service.models.keys())}
+    return {"status": "ok",
+            "device": transcription_service.device,
+            "models_loaded": list(transcription_service.models.keys())
+    }
 
 @router.post("/transcribe")
 async def transcribe(file: UploadFile, model_size: str = "tiny"):

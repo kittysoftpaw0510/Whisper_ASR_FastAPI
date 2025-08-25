@@ -1,24 +1,11 @@
-fastapi
-uvicorn
-pydantic
-sqlalchemy
-# psycopg2-binary==2.9.3
-typing_extensions
-torch
-torchvision
-openai-whisper
-transformers
-sentencepiece
-numpy
-scipy
-scikit-learn
-pandas
-matplotlib
-seaborn
-python-jose
-slowapi
-passlib
-pymysql
-python-multipart
-soundfile
-resampy
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+torch==2.8.0
+transformers==4.55.4
+resampy==0.4.3
+soundfile==0.13.1
+pydantic==2.11.7
+SQLAlchemy==2.0.43
+PyMySQL==1.1.2
+stripe==6.0.0  # or your version if already installed
+python-dotenv==1.1.1

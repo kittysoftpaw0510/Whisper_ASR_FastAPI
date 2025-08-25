@@ -4,7 +4,7 @@ import torch
 import time
 import os
 from transformers import WhisperProcessor, WhisperForConditionalGeneration
-from app.utils.model_download import ensure_download_models
+from app.utils.model.model_download import ensure_download_models
 
 TEMP_FILE_DIR = "temp_files"
 os.makedirs(TEMP_FILE_DIR, exist_ok=True)
@@ -13,7 +13,7 @@ class TranscriptionService:
     def __init__(self):
         self.models = {}
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.MODEL_SIZES = ["tiny"]
+        self.MODEL_SIZES = ["tiny", "medium", "large-v2"]
         self.MODEL_PATHS = {name: f"models/whisper-{name}" for name in self.MODEL_SIZES}
         ensure_download_models(self.MODEL_SIZES)
         self.load_models()

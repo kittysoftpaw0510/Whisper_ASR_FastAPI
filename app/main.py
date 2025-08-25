@@ -12,16 +12,18 @@ from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
-from app import crud, dependencies, models, schemas
-from app.crud import pwd_context
-from app.routers import items
-from app.routers import transcribe
-from app.utils.config import config
+from app.utils.database import database_init
+from app.services.crud import pwd_context
+from app.services import crud
+from app.config.config import config
 from app.services.transcription_service import TranscriptionService
+
+from app.routers import auth
+from app.routers import transcribe
+from app.routers import items
 
 SECRET_KEY = config["SECRET_KEY"]
 ALGORITHM = config["ALGORITHM"]
-ACCESS_TOKEN_EXPIRE_MINUTES = config["ACCESS_TOKEN_EXPIRE_MINUTES"]
 
 app = FastAPI(
     title="api.speechmatic.ai",
@@ -74,19 +76,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
-def create_access_token(data: dict, expires_delta: timedelta = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
-
-
 def get_current_user(
-    db: Session = Depends(dependencies.get_db), token: str = Depends(oauth2_scheme)
+    db: Session = Depends(database_init.get_db), token: str = Depends(oauth2_scheme)
 ):
     credentials_exception = HTTPException(
         status_code=401,
@@ -106,31 +97,13 @@ def get_current_user(
     return user
 
 
-@app.post("/token", response_model=schemas.Token)
-def login_for_access_token(
-    db: Session = Depends(dependencies.get_db),
-    form_data: OAuth2PasswordRequestForm = Depends(),
-):
-    user = crud.get_user_by_username(db, username=form_data.username)
-    if not user or not pwd_context.verify(form_data.password, user.hashed_password):
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
-    )
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
 @app.get("/")
 @limiter.limit(config["RATE_LIMIT"])
 def read_root(request: Request):
     return {"message": "Welcome to the FastAPI application!"}
 
-app.include_router(transcribe.router)
-# app.include_router(translate.router, dependencies=[Depends(get_current_user)])
+app.include_router(auth.router)
 app.include_router(items.router, dependencies=[Depends(get_current_user)])
+app.include_router(transcribe.router, dependencies=[Depends(get_current_user)])
+# app.include_router(transcribe.router)
 

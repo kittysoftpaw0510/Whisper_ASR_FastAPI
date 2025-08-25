@@ -1,9 +1,9 @@
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
-from app import models, schemas
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+from app.database.schemas import schemas
+from app.database.models import models
+from app.utils.security.security import pwd_context
 
 
 def get_item(db: Session, item_id: int):

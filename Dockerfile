@@ -15,14 +15,14 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     ffmpeg \
     libsndfile1 \
-    python3.10 \
-    python3.10-venv \
-    python3.10-dev \
+    python3 \
+    python3-venv \
+    python3-dev \
     netcat \
     && rm -rf /var/lib/apt/lists/*
 
 # Create virtual environment
-RUN python3.13 -m venv /opt/venv
+RUN python3 -m venv /opt/venv
 RUN /opt/venv/bin/pip install --upgrade pip setuptools wheel
 
 WORKDIR /app

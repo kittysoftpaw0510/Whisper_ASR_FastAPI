@@ -1,0 +1,45 @@
+version: "3.9"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        USE_GPU: true   # set to false for local testing
+    container_name: fastapi_app
+    ports:
+      - "3751:3751"
+    volumes:
+      - .:/app
+    depends_on:
+      - mysql
+    environment:
+      USE_DOCKER: "true"
+      MYSQL_ROOT_PASSWORD: "my-secret-pw"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: >
+      sh -c "until nc -z mysql 3306; do echo 'Waiting for MySQL...'; sleep 2; done; uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 4"
+
+  mysql:
+    image: mysql:8.0
+    container_name: mysql_db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: "my-secret-pw"
+      MYSQL_DATABASE: speechmatic_api
+      MYSQL_USER: root
+      MYSQL_PASSWORD: "my-secret-pw"
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+volumes:
+  mysql_data:

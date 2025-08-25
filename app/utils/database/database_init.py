@@ -1,3 +1,4 @@
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import Session
@@ -8,7 +9,15 @@ from app.utils.security.security import pwd_context
 from app.database.models import models
 
 
-SQLALCHEMY_DATABASE_URL = config["SQLALCHEMY_DATABASE_URL"]
+# SQLALCHEMY_DATABASE_URL = config["SQLALCHEMY_DATABASE_URL"]
+
+# Decide which database URL to use
+USE_DOCKER = os.getenv("USE_DOCKER", "false").lower() == "true"
+SQLALCHEMY_DATABASE_URL = (
+    config["SQLALCHEMY_DATABASE_URL_DOCKER"]
+    if USE_DOCKER
+    else config["SQLALCHEMY_DATABASE_URL_LOCAL"]
+)
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,

@@ -9,3 +9,7 @@ SQLAlchemy==2.0.43
 PyMySQL==1.1.2
 stripe==6.0.0  # or your version if already installed
 python-dotenv==1.1.1
+python-jose==3.5.0
+slowapi==0.1.9
+passlib==1.7.4
+python-multipart==0.0.20

@@ -91,11 +91,14 @@ celerybeat-schedule
 # dotenv
 .env
 .venv
+.venv310
 env/
 venv/
+venv310
 ENV/
 env.bak/
 venv.bak/
+venv310.bak/
 
 # Spyder project settings
 .spyderproject

@@ -36,6 +36,7 @@ services:
     environment:
       USE_DOCKER: "true"
       PYTHONPATH: /app
+      MYSQL_ROOT_PASSWORD: "my-secret-pw"
     deploy:
       resources:
         reservations:

@@ -6,7 +6,7 @@ services:
     container_name: mysql_db
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: "P@ssw0rd123"
+      MYSQL_ROOT_PASSWORD: "password123"
       MYSQL_DATABASE: speechmatic_api
     ports:
       - "3306:3306"

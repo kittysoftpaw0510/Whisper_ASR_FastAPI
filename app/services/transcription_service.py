@@ -29,8 +29,8 @@ except ImportError:
 class TranscriptionService:
     def __init__(self):
         self.models = {}
-        self.MODEL_SIZES = ["tiny"]
-        # self.MODEL_SIZES = ["tiny", "medium", "large-v2"]
+        # self.MODEL_SIZES = ["tiny"]
+        self.MODEL_SIZES = ["medium", "large-v2"]
         self.MODEL_PATHS = {name: f"models/whisper-{name}" for name in self.MODEL_SIZES}
 
         # Ensure models exist

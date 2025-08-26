@@ -162,3 +162,28 @@ Once the application is running, you can access the interactive API documentatio
 7. To read items, create a new `GET` request with the URL `http://127.0.0.1:8000/items/`, add the `Authorization` header, and click `Send`.
 
 8. To read a specific item, create a new `GET` request with the URL `http://127.0.0.1:8000/items/{item_id}`, add the `Authorization` header, and click `Send`.
+
+
+
+
+git clone
+cd api.speechmatic.ai
+
+mv config_format.yaml config.yaml
+nano config.yaml
+# edit config.yaml with your values including secret key
+
+docker-compose build
+
+docker-compose up -d
+
+docker-compose logs -f api
+docker-compose logs -f mysql
+
+docker-compose down
+
+docker exec -it api bash
+docker exec -it mysql bash
+
+
+

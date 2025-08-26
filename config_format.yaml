@@ -1,5 +1,8 @@
 # openssl rand -base64 32
 SECRET_KEY: "<SECRET_KEY>"
+ALGORITHM: "HS256" # Algorithm for jwt token cryption
+ACCESS_TOKEN_EXPIRE_MINUTES: 60
+
 # Database settings
 # Local (for development)
 SQLALCHEMY_DATABASE_URL_LOCAL: "mysql+pymysql://root@localhost:3306/speechmatic_api"

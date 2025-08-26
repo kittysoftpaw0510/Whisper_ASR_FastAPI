@@ -1,7 +1,7 @@
 import os
 import requests
 
-MODEL_DIR = "models"
+MODEL_DIR = os.getenv("MODEL_BASE", "models")
 
 WHISPER_MODELS = ["tiny", "base", "medium", "large-v2"]
 

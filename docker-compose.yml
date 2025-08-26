@@ -1,24 +1,4 @@
-version: "3.9"
-
 services:
-  mysql:
-    image: mysql:8.0
-    container_name: mysql_db
-    restart: always
-    environment:
-      MYSQL_ROOT_PASSWORD: "password123"
-      MYSQL_DATABASE: speechmatic_api
-    ports:
-      - "3306:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
   api:
     build:
       context: .
@@ -30,12 +10,15 @@ services:
       - "3751:3751"
     volumes:
       - .:/app
+      - /opt/models:/models   # <--- persistent host directory for models
     depends_on:
       mysql:
         condition: service_healthy
     environment:
       USE_DOCKER: "true"
       PYTHONPATH: /app
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      MODEL_BASE: /models   # <--- tell app to use mounted /models path
     deploy:
       resources:
         reservations:
@@ -50,8 +33,5 @@ services:
         sleep 2
       done;
       echo 'MySQL is up! Starting FastAPI...';
-      uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 4
+      uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
       "
-
-volumes:
-  mysql_data:

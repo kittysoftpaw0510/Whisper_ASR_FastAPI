@@ -6,7 +6,7 @@ services:
     container_name: mysql_db
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: "my-secret-pw"
+      MYSQL_ROOT_PASSWORD: "P@ssw0rd123"
       MYSQL_DATABASE: speechmatic_api
     ports:
       - "3306:3306"
@@ -36,7 +36,6 @@ services:
     environment:
       USE_DOCKER: "true"
       PYTHONPATH: /app
-      MYSQL_ROOT_PASSWORD: "my-secret-pw"
     deploy:
       resources:
         reservations:

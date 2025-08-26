@@ -29,7 +29,7 @@ WORKDIR /app
 COPY . /app
 
 # Build argument to choose GPU deps
-ARG USE_GPU=false
+ARG USE_GPU=true
 
 # Install CPU dependencies first
 RUN pip install --no-cache-dir -r requirements.txt

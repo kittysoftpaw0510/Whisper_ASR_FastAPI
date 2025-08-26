@@ -166,7 +166,7 @@ Once the application is running, you can access the interactive API documentatio
 
 
 
-git clone
+git clone -b main https://gitlab.com/speechmatic.ai/api.speechmatic.ai.git
 cd api.speechmatic.ai
 
 mv config_format.yaml config.yaml

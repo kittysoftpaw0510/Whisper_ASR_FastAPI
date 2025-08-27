@@ -25,8 +25,10 @@ RUN apt-get update && apt-get install -y \
 RUN python3 -m venv /opt/venv
 RUN /opt/venv/bin/pip install --upgrade pip setuptools wheel
 
+# Copy files for cache
+COPY requirements.txt requirements-gpu.txt pyproject.toml /app/
+
 WORKDIR /app
-COPY . /app
 
 # Build argument to choose GPU deps
 ARG USE_GPU=true
@@ -36,8 +38,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Install GPU-specific dependencies if requested
 RUN if [ "$USE_GPU" = "true" ]; then \
-        pip install --no-cache-dir -r requirements-gpu.txt ; \
-    fi
+pip install --no-cache-dir -r requirements-gpu.txt ; \
+fi
+
+# Copy rest of the files
+COPY . /app
 
 EXPOSE 3751
 

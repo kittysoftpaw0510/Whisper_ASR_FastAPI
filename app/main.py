@@ -13,7 +13,6 @@ from starlette.responses import JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from app.utils.database import database_init
-from app.services.crud import pwd_context
 from app.services import crud
 from app.config.config import config
 from app.services.transcription_service import TranscriptionService

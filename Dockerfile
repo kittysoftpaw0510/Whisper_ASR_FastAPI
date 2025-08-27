@@ -32,7 +32,8 @@ COPY . /app
 ARG USE_GPU=true
 
 # Install uv
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
+    && mv ~/.cargo/bin/uv /usr/local/bin/uv
 
 # Install mandatory dependencies first
 # RUN pip install --no-cache-dir -r requirements.txt

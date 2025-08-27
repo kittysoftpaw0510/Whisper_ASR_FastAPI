@@ -38,8 +38,8 @@ else:
 class TranscriptionService:
     def __init__(self, batch_size=4, batch_interval=0.2):
         self.models = {}
-        # self.MODEL_SIZES = ["tiny"]
-        self.MODEL_SIZES = ["medium", "large-v2"]
+        self.MODEL_SIZES = ["tiny"]
+        # self.MODEL_SIZES = ["medium", "large-v2"]
         self.MODEL_PATHS = {name: os.path.join(MODEL_DIR, f"whisper-{name}") for name in self.MODEL_SIZES}
         ensure_download_models(self.MODEL_SIZES)
 
@@ -57,7 +57,7 @@ class TranscriptionService:
 
     # ---------- PyTorch Whisper ----------
     def load_pytorch_models(self):
-        gpu_devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+        gpu_devices = [f"cuda:{i}" for i in range(NUM_GPUS)]
 
         for i, name in enumerate(self.MODEL_SIZES):
             path = self.MODEL_PATHS[name]
@@ -65,15 +65,19 @@ class TranscriptionService:
                 raise FileNotFoundError(f"Model {name} not found at {path}")
             processor = WhisperProcessor.from_pretrained(path)
 
-            # assign model to GPU[i % len(gpu_devices)]
-            device = gpu_devices[i % len(gpu_devices)]
+            if NUM_GPUS > 0:
+                # pick GPU round-robin or fixed
+                device = gpu_devices[i % len(gpu_devices)]
+            else:
+                device = DEVICE
+
             model = WhisperForConditionalGeneration.from_pretrained(path).to(device).eval()
             self.models[name] = {"processor": processor, "model": model, "device": device}
             print(f"✅ Loaded {name} on {device}")
 
     # ---------- vLLM Whisper ----------
     def load_vllm_models(self):
-        gpu_devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+        # gpu_devices = [f"cuda:{i}" for i in range(NUM_GPUS)]
 
         for i, name in enumerate(self.MODEL_SIZES):
             local_model_path = self.MODEL_PATHS[name]
@@ -81,17 +85,17 @@ class TranscriptionService:
                 raise FileNotFoundError(f"Local Whisper model not found: {local_model_path}")
             
             # pick GPU round-robin or fixed
-            device = gpu_devices[i % len(gpu_devices)]
+            # device = gpu_devices[i % len(gpu_devices)]
 
             llm = LLM(
                 model=local_model_path,
                 max_model_len=448,
                 limit_mm_per_prompt={"audio": 1},
                 kv_cache_dtype="fp8",
-                tensor_parallel_devices=[device],
+                tensor_parallel_size=NUM_GPUS,
             )
-            self.models[name] = {"llm": llm, "device": device}
-            print(f"✅ Loaded {name} on {device}")
+            self.models[name] = {"llm": llm}
+            print(f"✅ Loaded {name}")
 
     # ---------- submit audio for transcription ----------
     async def transcribe(self, file, model_size="medium"):

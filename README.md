@@ -176,12 +176,16 @@ Once the application is running, you can access the interactive API documentatio
 
 
 
-git clone -b main https://gitlab.com/speechmatic.ai/api.speechmatic.ai.git
+git clone -b main https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
 cd api.speechmatic.ai
 
 mv config_format.yaml config.yaml
 nano config.yaml
 # edit config.yaml with your values including secret key
+
+tmux new -s dockerbuild
+docker compose build
+tmux attach -t dockerbuild
 
 docker-compose build
 
@@ -196,4 +200,5 @@ docker exec -it api bash
 docker exec -it mysql bash
 
 
-
+# install nccl
+sudo apt-get install -y libnccl-dev

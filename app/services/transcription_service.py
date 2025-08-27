@@ -16,6 +16,9 @@ os.makedirs(TEMP_FILE_DIR, exist_ok=True)
 # Default device
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
+NUM_GPUS = torch.cuda.device_count()
+print("Available GPUs:", NUM_GPUS)
+
 # Determine if vLLM is available (Linux GPU environment)
 if DEVICE.startswith("cuda"):
     # Check vLLM availability
@@ -54,27 +57,41 @@ class TranscriptionService:
 
     # ---------- PyTorch Whisper ----------
     def load_pytorch_models(self):
-        for name in self.MODEL_SIZES:
+        gpu_devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+
+        for i, name in enumerate(self.MODEL_SIZES):
             path = self.MODEL_PATHS[name]
             if not os.path.exists(path):
                 raise FileNotFoundError(f"Model {name} not found at {path}")
             processor = WhisperProcessor.from_pretrained(path)
-            model = WhisperForConditionalGeneration.from_pretrained(path).to(DEVICE).eval()
-            self.models[name] = {"processor": processor, "model": model}
+
+            # assign model to GPU[i % len(gpu_devices)]
+            device = gpu_devices[i % len(gpu_devices)]
+            model = WhisperForConditionalGeneration.from_pretrained(path).to(device).eval()
+            self.models[name] = {"processor": processor, "model": model, "device": device}
+            print(f"✅ Loaded {name} on {device}")
 
     # ---------- vLLM Whisper ----------
     def load_vllm_models(self):
-        for name in self.MODEL_SIZES:
+        gpu_devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+
+        for i, name in enumerate(self.MODEL_SIZES):
             local_model_path = self.MODEL_PATHS[name]
             if not os.path.exists(local_model_path):
                 raise FileNotFoundError(f"Local Whisper model not found: {local_model_path}")
+            
+            # pick GPU round-robin or fixed
+            device = gpu_devices[i % len(gpu_devices)]
+
             llm = LLM(
                 model=local_model_path,
                 max_model_len=448,
                 limit_mm_per_prompt={"audio": 1},
                 kv_cache_dtype="fp8",
+                tensor_parallel_devices=[device],
             )
-            self.models[name] = {"llm": llm}
+            self.models[name] = {"llm": llm, "device": device}
+            print(f"✅ Loaded {name} on {device}")
 
     # ---------- submit audio for transcription ----------
     async def transcribe(self, file, model_size="medium"):
@@ -143,10 +160,11 @@ class TranscriptionService:
                     model_entry = self.models[model_size]
                     processor = model_entry["processor"]
                     model = model_entry["model"]
+                    device = model_entry["device"]
 
                     audio_array, sr = sf.read(audio_path)
                     inputs = processor(audio_array, sampling_rate=sr, return_tensors="pt")
-                    inputs = {k: v.to(DEVICE) for k, v in inputs.items()}
+                    inputs = {k: v.to(device) for k, v in inputs.items()}
                     with torch.no_grad():
                         predicted_ids = model.generate(inputs["input_features"])
                     text = processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]

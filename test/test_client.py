@@ -23,6 +23,7 @@ async def get_token():
         payload = {"username": USERNAME, "password": PASSWORD}
         async with session.post(f"{BASE_URL}/auth/token", json=payload) as resp:
             data = await resp.json()
+            print("Token:", data["token"])
             return data["token"]
 
 # -------------------------
@@ -37,18 +38,29 @@ async def transcribe_file(session, file_path, token):
         url = f"{BASE_URL}/whisper/transcribe?model_size={MODEL_SIZE}"
         async with session.post(url, headers=headers, data=data) as resp:
             result = await resp.json()
-            print(f"[{file_path}] {result}")
+            print(f"Transcribed: [{file_path}] {result}")
             return result
+        
+# -------------------------
+# 3️⃣ Get FastAPI transcribe service status
+# -------------------------
+async def get_status(session, token):
+    headers = {"Authorization": f"Bearer {token}"}
+    async with session.get(f"{BASE_URL}/whisper/status", headers=headers) as resp:
+        result = await resp.json()
+        print(f"Status: {result}")
+        return result
 
 # -------------------------
-# 3️⃣ Main function
+# 🚀 Main function
 # -------------------------
 async def main():
     token = await get_token()
     async with aiohttp.ClientSession() as session:
         tasks = [transcribe_file(session, f, token) for f in AUDIO_FILES]
         results = await asyncio.gather(*tasks)
-    print("All requests completed.")
+    print("[INFO]: All requests completed.")
+    await get_status(session, token)
 
 # -------------------------
 # Run demo

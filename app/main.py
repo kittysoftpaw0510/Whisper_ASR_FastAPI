@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from app.utils.database import database_init
-from app.services import crud
+from app.services import authentication
 from app.config.config import config
 from app.services.transcription_service import TranscriptionService
 
@@ -33,9 +33,6 @@ app = FastAPI(
         "email": "faria.azim@speechmatic.ai",
     },
 )
-
-# Service for transcrive
-transcription_service = TranscriptionService()  
 
 # Rate Limiter
 limiter = Limiter(key_func=get_remote_address)
@@ -90,7 +87,7 @@ def get_current_user(
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-    user = crud.get_user_by_username(db, username=username)
+    user = authentication.get_user_by_username(db, username=username)
     if user is None:
         raise credentials_exception
     return user

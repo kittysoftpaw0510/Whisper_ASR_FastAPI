@@ -19,7 +19,6 @@ from app.services.transcription_service import TranscriptionService
 
 from app.routers import auth
 from app.routers import transcribe
-from app.routers import items
 
 SECRET_KEY = config["SECRET_KEY"]
 ALGORITHM = config["ALGORITHM"]
@@ -99,7 +98,6 @@ def read_root(request: Request):
     return {"message": "Welcome to the FastAPI application!"}
 
 app.include_router(auth.router)
-app.include_router(items.router, dependencies=[Depends(get_current_user)])
 app.include_router(transcribe.router, dependencies=[Depends(get_current_user)])
 # app.include_router(transcribe.router)
 

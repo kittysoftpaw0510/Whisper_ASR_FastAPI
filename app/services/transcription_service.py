@@ -35,8 +35,8 @@ else:
 class TranscriptionService:
     def __init__(self, batch_size=4, batch_interval=0.2):
         self.models = {}
-        self.MODEL_SIZES = ["tiny"]
-        # self.MODEL_SIZES = ["medium", "large-v2"]
+        # self.MODEL_SIZES = ["tiny"]
+        self.MODEL_SIZES = ["medium", "large-v2"]
         self.MODEL_PATHS = {name: os.path.join(MODEL_DIR, f"whisper-{name}") for name in self.MODEL_SIZES}
         ensure_download_models(self.MODEL_SIZES)
 

@@ -42,24 +42,34 @@ The application will be available at `http://127.0.0.1:8000`.
 ```
 .
 ├── app
-│   ├── main.py          # Entry point of the application
-│   ├── models.py        # Database models
-│   ├── schemas.py       # Pydantic schemas
-│   ├── crud.py          # CRUD operations
-│   ├── dependencies.py  # Dependency injection
-│   ├── routers          # API routes
-│   │   ├── __init__.py
-│   │   └── items.py     # Example router
-│   ├── utils            # Utility functions
-│   │   ├── __init__.py
-│   │   └── config.py    # Configuration loader
-│   └── tests            # Test cases
-│       ├── __init__.py
-│       └── test_items.py
-├── pyproject.toml       # Project dependencies and configuration
-├── config.yaml          # Configuration file
-├── Dockerfile           # Docker configuration
-└── README.md            # Project documentation
+    ├── __init__.py
+    ├── config
+        └── config.py  # Configuration settings
+    ├── database
+        ├── models
+            └── models.py  # Database models
+        └── schemas
+            └── schemas.py  # Database schemas
+    ├── main.py  # Main entry point
+    ├── routers
+        ├── auth.py  # Authentication router
+        └── transcribe.py  # Transcribe router
+    ├── services
+        ├── authentication.py  # Authentication service
+        └── transcription_service.py  # Transcription service
+    └── utils
+        ├── database
+            ├── database_base.py  # Database utility functions
+            └── database_init.py  # Database initialization
+        └── model
+            └── model_download.py  # Model download utility
+
+├── Dockerfile  # Docker configuration
+├── README.md  # Project README
+├── requirements-test.txt  # Test dependencies
+├── requirements.txt  # Project dependencies
+└── test
+    └── test_client.py  # Test client for the API
 ```
 
 ## API Documentation

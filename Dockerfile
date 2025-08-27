@@ -31,17 +31,12 @@ COPY . /app
 # Build argument to choose GPU deps
 ARG USE_GPU=true
 
-# Install uv
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && mv ~/.cargo/bin/uv /usr/local/bin/uv
-
-# Install mandatory dependencies first
-# RUN pip install --no-cache-dir -r requirements.txt
-RUN uv pip install --system -r requirements.txt
+# Install CPU dependencies first
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Install GPU-specific dependencies if requested
 RUN if [ "$USE_GPU" = "true" ]; then \
-uv pip install --system -r requirements-gpu.txt ; \
+pip install --no-cache-dir -r requirements-gpu.txt ; \
 fi
 
 EXPOSE 3751

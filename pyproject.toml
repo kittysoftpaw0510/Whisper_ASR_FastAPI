@@ -10,7 +10,7 @@ authors = [
     { name="Faria Azim", email="faria.azim@speechmatic.ai" }
 ]
 dependencies = [
-    "cryptography"
+    "cryptography",
     "fastapi",
     "slowapi",
     "uvicorn",

@@ -4,16 +4,27 @@ import aiohttp
 # -------------------------
 # Configuration
 # -------------------------
-BASE_URL = "http://shobdo.ddns.net:3751"
-USERNAME = "your_username"
-PASSWORD = "your_password"
+BASE_URL = "http://47.198.193.175:50794"
+USERNAME = "testuser"
+PASSWORD = "testpassword"
 AUDIO_FILES = [
     "audio1.wav",
     "audio2.wav",
     "audio3.wav",
-    "audio4.wav"
+    "audio4.wav",
+    "audio5.wav",
+    "audio1.wav",
+    "audio2.wav",
+    "audio3.wav",
+    "audio4.wav",
+    "audio5.wav",
+    "audio1.wav",
+    "audio2.wav",
+    "audio3.wav",
+    "audio4.wav",
+    "audio5.wav"
 ]  # Add as many as you like
-MODEL_SIZE = "medium"
+MODEL_SIZE = "large-v2"
 
 # -------------------------
 # 1️⃣ Get auth token
@@ -21,10 +32,14 @@ MODEL_SIZE = "medium"
 async def get_token():
     async with aiohttp.ClientSession() as session:
         payload = {"username": USERNAME, "password": PASSWORD}
-        async with session.post(f"{BASE_URL}/auth/token", json=payload) as resp:
+        async with session.post(
+            f"{BASE_URL}/auth/token",
+            data=payload,  # must be form data, not JSON
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        ) as resp:
             data = await resp.json()
-            print("Token:", data["token"])
-            return data["token"]
+            print("Token:", data["access_token"])
+            return data["access_token"]
 
 # -------------------------
 # 2️⃣ Send single transcription request
@@ -59,8 +74,8 @@ async def main():
     async with aiohttp.ClientSession() as session:
         tasks = [transcribe_file(session, f, token) for f in AUDIO_FILES]
         results = await asyncio.gather(*tasks)
-    print("[INFO]: All requests completed.")
-    await get_status(session, token)
+        print("[INFO]: All requests completed.")
+        await get_status(session, token)
 
 # -------------------------
 # Run demo

@@ -25,6 +25,8 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 NUM_GPUS = torch.cuda.device_count()
 print("Available GPUs:", NUM_GPUS)
 
+torch.cuda.empty_cache()
+
 # Determine if vLLM is available (Linux GPU environment)
 if DEVICE.startswith("cuda"):
     # Check vLLM availability
@@ -77,17 +79,22 @@ class TranscriptionService:
 
     # ---------- vLLM Whisper ----------
     def load_vllm_models(self):
-        for name in self.MODEL_SIZES:
+        gpu_devices = [f"cuda:{i}" for i in range(NUM_GPUS)] if NUM_GPUS > 0 else [DEVICE]
+        for i, name in enumerate(self.MODEL_SIZES):
             local_model_path = self.MODEL_PATHS[name]
             if not os.path.exists(local_model_path):
                 raise FileNotFoundError(f"Local Whisper model not found: {local_model_path}")
+
+            device = gpu_devices[i % len(gpu_devices)] if NUM_GPUS > 0 else DEVICE
 
             llm = LLM(
                 model=local_model_path,
                 max_model_len=448,
                 limit_mm_per_prompt={"audio": 1},
-                kv_cache_dtype="fp16",
-                tensor_parallel_size=NUM_GPUS,
+                # kv_cache_dtype="fp16",
+                tensor_parallel_size=1,
+                gpu_memory_utilization=0.9,
+                device=device
             )
             self.models[name] = {"llm": llm}
             print(f"✅ Loaded {name} with vLLM on {NUM_GPUS} GPUs")
@@ -133,6 +140,7 @@ class TranscriptionService:
                     fut.set_result(res)
 
     # ---------- batch processing ----------
+        # ---------- batch processing ----------
     async def _process_batch(self, batch):
         responses = []
 
@@ -144,28 +152,46 @@ class TranscriptionService:
 
             for model_size, audio_paths in model_batches.items():
                 llm = self.models[model_size]["llm"]
-                prompts = [
-                    {
-                        "prompt": "<|startoftranscript|>",
-                        "multi_modal_data": {"audio": AudioAsset(path).audio_and_sample_rate},
-                    }
-                    for path in audio_paths
-                ]
-                sampling_params = SamplingParams(temperature=0, top_p=1.0, max_tokens=200)
+                prompts = []
+                for path in audio_paths:
+                    try:
+                        # Load audio locally (instead of using AudioAsset)
+                        audio_array, sr = sf.read(path)
+                        if sr != 16000:
+                            audio_array = resampy.resample(audio_array, sr, 16000)
+                        if audio_array.ndim > 1:
+                            audio_array = audio_array.mean(axis=1)
+
+                        prompts.append({
+                            "prompt": "<|startoftranscript|>",
+                            "multi_modal_data": {"audio": (audio_array, 16000)},
+                        })
+                    except Exception as e:
+                        responses.append({"success": False, "text": None, "error": str(e)})
+
+                if not prompts:
+                    continue
+
+                sampling_params = SamplingParams(
+                    temperature=0,
+                    top_p=1.0,
+                    max_tokens=200
+                )
                 try:
                     outputs = llm.generate(prompts, sampling_params)
-                    for path, out in zip(audio_paths, outputs):
+                    for out in outputs:
                         text = out.outputs[0].text
                         responses.append({"success": True, "text": text, "error": None})
                 except Exception as e:
-                    for _ in audio_paths:
+                    for _ in prompts:
                         responses.append({"success": False, "text": None, "error": str(e)})
                 finally:
                     for path in audio_paths:
                         if os.path.exists(path):
                             os.remove(path)
+
         else:
-            # PyTorch CPU or single-GPU fallback
+            # PyTorch CPU/GPU fallback
             for audio_path, model_size in batch:
                 model_entry = self.models[model_size]
                 processor = model_entry["processor"]
@@ -174,11 +200,18 @@ class TranscriptionService:
 
                 try:
                     audio_array, sr = sf.read(audio_path)
-                    inputs = processor(audio_array, sampling_rate=sr, return_tensors="pt")
+                    if sr != 16000:
+                        audio_array = resampy.resample(audio_array, sr, 16000)
+                    if audio_array.ndim > 1:
+                        audio_array = audio_array.mean(axis=1)
+
+                    inputs = processor(audio_array, sampling_rate=16000, return_tensors="pt")
                     inputs = {k: v.to(device) for k, v in inputs.items()}
+
                     with torch.no_grad():
                         predicted_ids = model.generate(inputs["input_features"])
                     text = processor.batch_decode(predicted_ids, skip_special_tokens=True)[0]
+
                     responses.append({"success": True, "text": text, "error": None})
                 except Exception as e:
                     responses.append({"success": False, "text": None, "error": str(e)})

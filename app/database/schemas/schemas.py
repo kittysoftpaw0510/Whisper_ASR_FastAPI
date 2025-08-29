@@ -1,21 +1,5 @@
 from pydantic import BaseModel
-
-
-class ItemBase(BaseModel):
-    name: str
-    description: str
-
-
-class ItemCreate(ItemBase):
-    pass
-
-
-class Item(ItemBase):
-    id: int
-
-    class Config:
-        orm_mode = True
-
+from typing import Union
 
 class Token(BaseModel):
     access_token: str
@@ -23,7 +7,7 @@ class Token(BaseModel):
 
 
 class TokenData(BaseModel):
-    username: str | None = None
+    username: Union[str, None] = None  # type: str | None = None
 
 
 class UserCreate(BaseModel):

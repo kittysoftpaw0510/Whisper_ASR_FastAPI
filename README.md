@@ -1,164 +1,141 @@
-# api.speechmatic.ai
+# api.shobdo.ai
 
-This is a FastAPI project that provides a RESTful API for managing resources.
+This is FastAPI server for Whisper model with vLLM.
 
 ## Requirements
 
 - Python 3.10+
 - FastAPI
 - Uvicorn
-
-## Installation
-
-1. Clone the repository:
-    ```bash
-    git clone https://gitlab.com/speechmatic.ai/api.speechmatic.ai.git
-    cd api.speechmatic.ai
-    ```
-
-2. Create a conda environment and activate it:
-    ```bash
-    conda create --name api-env python=3.10
-    conda activate api-env
-    ```
-
-3. Install the dependencies:
-    ```bash
-    sudo apt-get install python3-pymysql
-    pip install -e .
-    ```
-
-## Running the Application
-
-Start the FastAPI application using Uvicorn:
-```bash
-uvicorn app.main:app --reload
-```
-
-The application will be available at `http://127.0.0.1:8000`.
+- NVDIA GPU (2x GPU 24GB+) (For deployment)
+- CUDA 12.x
 
 ## Project Structure
-
-```
 .
 ├── app
-│   ├── main.py          # Entry point of the application
-│   ├── models.py        # Database models
-│   ├── schemas.py       # Pydantic schemas
-│   ├── crud.py          # CRUD operations
-│   ├── dependencies.py  # Dependency injection
-│   ├── routers          # API routes
-│   │   ├── __init__.py
-│   │   └── items.py     # Example router
-│   ├── utils            # Utility functions
-│   │   ├── __init__.py
-│   │   └── config.py    # Configuration loader
-│   └── tests            # Test cases
-│       ├── __init__.py
-│       └── test_items.py
-├── pyproject.toml       # Project dependencies and configuration
-├── config.yaml          # Configuration file
-├── Dockerfile           # Docker configuration
-└── README.md            # Project documentation
+│   ├── __init__.py
+│   ├── database
+│   │   ├── models
+│   │   │   └── models.py
+│   │   └── schemas
+│   │       └── schemas.py
+│   ├── main.py
+│   ├── routers
+│   │   ├── auth.py
+│   │   └── transcribe.py
+│   ├── services
+│   │   ├── authentication.py
+│   │   └── transcription_service.py
+│   └── utils
+│       ├── database
+│       │   ├── database_base.py
+│       │   └── database_init.py
+│       └── model
+│           └── model_download.py
+├── Dockerfile
+├── docker-compose.yml
+├── README.md
+├── requirements-test.txt
+├── requirements-gpu.txt
+├── requirements.txt
+├── .env.example
+└── test
+    └── test_client.py
+
+## 👩‍⚕️Development
+
+1. Install MySQL Server
+Maybe you can install xampp or other mysql server for local development
+
+2. Clone the repository
+```bash
+git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
 ```
 
-## API Documentation
+3. Install dependencies
+```bash
+pip install -r requirements.txt
+```
 
-Once the application is running, you can access the interactive API documentation at:
-- Swagger UI: `http://127.0.0.1:8000/docs`
-- ReDoc: `http://127.0.0.1:8000/redoc`
+3. Run the server
+```bash
+uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
+```
 
-## Hosting on Google Cloud Run
+## 🚀Deployment
+### 🚀Deployment with Vast.ai instance
 
-1. Install the Google Cloud SDK and authenticate:
-    ```bash
-    gcloud auth login
-    gcloud config set project [PROJECT_ID]
-    ```
+1. Install MySQL Server
+```bash
+apt update
+apt install -y mysql-server
+```
 
-2. Build the Docker image:
-    ```bash
-    gcloud builds submit --tag gcr.io/[PROJECT_ID]/fastapi-app
-    ```
+2. Clone the repository
+```bash
+git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+```
 
-3. Deploy to Cloud Run:
-    ```bash
-    gcloud run deploy --image gcr.io/[PROJECT_ID]/fastapi-app --platform managed
-    ```
+3. Install dependencies
+```bash
+pip install -r requirements.txt
+pip install -r requirements-gpu.txt
+```
 
-4. Follow the prompts to set the service name and region. Once deployed, you will receive a URL to access your application.
+4. Configure .env
+Set secret key for JWT and mysql url with username and password.
+```bash
+mv .env.example .env
+nano .env
+```
 
-## Adding a New API Function
+5. Run the server
+```bash
+uuvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
+```
 
-1. Create a new file in the `app/routers` directory, e.g., `new_function.py`:
-    ```python
-    from fastapi import APIRouter
+### 🚀Deployment with Docker
+1. Clone the repository
+```bash
+git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+cd api.shobdo.ai
+```
 
-    router = APIRouter()
+2. Build the Docker image
+```bash
+docker compose build
+```
 
-    @router.get("/new-function")
-    def new_function():
-        return {"message": "This is a new API function"}
-    ```
+3. Run the Docker container
+```bash
+docker compose up -d
+```
 
-2. Include the new router in `app/main.py`:
-    ```python
-    from app.routers import new_function
-    # ...existing code...
-    app.include_router(new_function.router)
-    ```
+4. Stop Docker container
+```bash
+docker compose down
+```
 
-## Obtaining an Access Token
+## 👌Test
+### Curl Script
+```bash
+curl -X POST http://localhost:3751/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
+curl -X GET http://localhost:3751/whisper/status -H "Authorization: Bearer <token>"
+```
 
-1. To obtain an access token, send a `POST` request to the `/token` endpoint with your credentials:
-    ```bash
-    curl -X POST "http://127.0.0.1:8000/token" -H "Content-Type: application/x-www-form-urlencoded" -d "username=yourusername&password=yourpassword"
-    ```
+### Python Script
+1. Install requirements
+```bash
+pip install -r requirements-test.txt
+```
 
-2. The response will contain the access token:
-    ```json
-    {
-        "access_token": "your_access_token",
-        "token_type": "bearer"
-    }
-    ```
+2. Prepare test audio file(.wav)
+- Copy audio file to `test/audio/`
+- Edit test_client.py
+    AUDIO_FILES and Base URL
 
-## Calling the API
-
-### Using `curl`
-
-1. To create an item:
-    ```bash
-    curl -X POST "http://127.0.0.1:8000/items/" -H "Content-Type: application/json" -H "Authorization: Bearer your_access_token" -d '{"name": "Test Item", "description": "This is a test item."}'
-    ```
-
-2. To read items:
-    ```bash
-    curl -X GET "http://127.0.0.1:8000/items/" -H "Authorization: Bearer your_access_token"
-    ```
-
-3. To read a specific item:
-    ```bash
-    curl -X GET "http://127.0.0.1:8000/items/{item_id}" -H "Authorization: Bearer your_access_token"
-    ```
-
-### Using Postman
-
-1. Open Postman and create a new request.
-2. Set the request type to `POST` and the URL to `http://127.0.0.1:8000/items/`.
-3. Go to the `Body` tab, select `raw`, and set the type to `JSON`.
-4. Enter the JSON data:
-    ```json
-    {
-        "name": "Test Item",
-        "description": "This is a test item."
-    }
-    ```
-5. Go to the `Headers` tab and add a new key-value pair:
-    - Key: `Authorization`
-    - Value: `Bearer your_access_token`
-6. Click `Send` to create the item.
-
-7. To read items, create a new `GET` request with the URL `http://127.0.0.1:8000/items/`, add the `Authorization` header, and click `Send`.
-
-8. To read a specific item, create a new `GET` request with the URL `http://127.0.0.1:8000/items/{item_id}`, add the `Authorization` header, and click `Send`.
+3. Run tests
+```bash
+cd test
+python test_client.py
+```

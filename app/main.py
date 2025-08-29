@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+import os
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,19 +14,29 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from app.utils.database import database_init
 from app.services import authentication
-from app.config.config import config
-from app.services.transcription_service import TranscriptionService
 
 from app.routers import auth
 from app.routers import transcribe
 
-SECRET_KEY = config["SECRET_KEY"]
-ALGORITHM = config["ALGORITHM"]
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SECRET_KEY = os.getenv("SECRET_KEY")
+ALGORITHM = os.getenv("ALGORITHM")
+
+CORS_ALLOW_ORIGINS = os.getenv("CORS_ALLOW_ORIGINS")
+CORS_ALLOW_CREDENTIALS = os.getenv("CORS_ALLOW_CREDENTIALS")
+CORS_ALLOW_METHODS = os.getenv("CORS_ALLOW_METHODS")
+CORS_ALLOW_HEADERS = os.getenv("CORS_ALLOW_HEADERS")
+
+RATE_LIMIT = os.getenv("RATE_LIMIT")
+MAX_REQUEST_SIZE = int(os.getenv("MAX_REQUEST_SIZE"))
 
 app = FastAPI(
-    title="api.speechmatic.ai",
+    title="api.shobdo.ai",
     description="API documentation",
-    version="0.1.1",
+    version="1.0.0",
     contact={
         "name": "Faria Azim",
         "email": "faria.azim@speechmatic.ai",
@@ -47,10 +57,10 @@ app.add_exception_handler(
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=config["CORS_ALLOW_ORIGINS"],
-    allow_credentials=config["CORS_ALLOW_CREDENTIALS"],
-    allow_methods=config["CORS_ALLOW_METHODS"],
-    allow_headers=config["CORS_ALLOW_HEADERS"],
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_credentials=CORS_ALLOW_CREDENTIALS,
+    allow_methods=CORS_ALLOW_METHODS,
+    allow_headers=CORS_ALLOW_HEADERS
 )
 
 # Add SlowAPI middleware
@@ -59,7 +69,7 @@ app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(
     TrustedHostMiddleware,
     allowed_hosts=["*"],
-    # max_request_size=config["MAX_REQUEST_SIZE"]
+    # max_request_size=MAX_REQUEST_SIZE
 )
 
 
@@ -93,7 +103,7 @@ def get_current_user(
 
 
 @app.get("/")
-@limiter.limit(config["RATE_LIMIT"])
+@limiter.limit(RATE_LIMIT)
 def read_root(request: Request):
     return {"message": "Welcome to the FastAPI application!"}
 

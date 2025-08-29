@@ -199,6 +199,7 @@ docker-compose down
 docker exec -it api bash
 docker exec -it mysql bash
 
+USE_PIP_CACHE=false docker compose build
 
 # install nccl
 sudo apt-get install -y libnccl-dev

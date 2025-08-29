@@ -1,9 +1,12 @@
 import os
 import requests
 
-MODEL_DIR = os.getenv("MODEL_BASE", "models")
+from dotenv import load_dotenv
 
-WHISPER_MODELS = ["tiny", "base", "medium", "large-v2"]
+load_dotenv()
+
+PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
+MODEL_DIR = os.path.join(PERSISTENT_DIR, "models")
 
 BASE_URL_TEMPLATE = "https://huggingface.co/openai/whisper-{model}/resolve/main"
 
@@ -32,7 +35,7 @@ def download_file(url, save_path):
     except Exception as e:
         print(f"❌ Failed to download {url}: {e}")
 
-def ensure_download_models(models=WHISPER_MODELS):
+def ensure_download_models(models=[]):
     os.makedirs(MODEL_DIR, exist_ok=True)
     for model_name in models:
         target_dir = os.path.join(MODEL_DIR, f"whisper-{model_name}")
@@ -45,4 +48,4 @@ def ensure_download_models(models=WHISPER_MODELS):
         print(f"✅ {model_name} fully downloaded into {target_dir}")
 
 if __name__ == "__main__":
-    ensure_download_models()
+    ensure_download_models(["tiny"])

@@ -1,5 +1,5 @@
 # Byte-compiled / optimized / DLL files
-__pycache__/
+__pycache__
 *.py[cod]
 *.pyc
 *$py.class
@@ -142,3 +142,4 @@ config.yaml
 
 /models/
 /temp_files/
+/tmp/

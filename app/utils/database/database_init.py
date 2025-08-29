@@ -3,20 +3,20 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import Session
 
-from app.config.config import config
 from app.utils.database.database_base import Base
 from app.utils.security.security import pwd_context
 from app.database.models import models
 
+from dotenv import load_dotenv
 
-# SQLALCHEMY_DATABASE_URL = config["SQLALCHEMY_DATABASE_URL"]
+load_dotenv()
 
 # Decide which database URL to use
 USE_DOCKER = os.getenv("USE_DOCKER", "false").lower() == "true"
 SQLALCHEMY_DATABASE_URL = (
-    config["SQLALCHEMY_DATABASE_URL_DOCKER"]
+    os.getenv("SQLALCHEMY_DATABASE_URL_DOCKER")
     if USE_DOCKER
-    else config["SQLALCHEMY_DATABASE_URL_LOCAL"]
+    else os.getenv("SQLALCHEMY_DATABASE_URL_LOCAL")
 )
 
 engine = create_engine(

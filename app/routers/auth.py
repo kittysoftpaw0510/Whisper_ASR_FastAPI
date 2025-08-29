@@ -1,3 +1,5 @@
+import os
+
 from fastapi import APIRouter
 from app.database.schemas import schemas
 from fastapi import Depends, HTTPException
@@ -10,11 +12,14 @@ from app.utils.database import database_init
 from app.database.models import models
 from app.services import authentication
 from app.utils.security.security import pwd_context
-from app.config.config import config
 
-SECRET_KEY = config["SECRET_KEY"]
-ALGORITHM = config["ALGORITHM"]
-ACCESS_TOKEN_EXPIRE_MINUTES = config["ACCESS_TOKEN_EXPIRE_MINUTES"]
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SECRET_KEY = os.getenv("SECRET_KEY")
+ALGORITHM = os.getenv("ALGORITHM")
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES"))
 
 router = APIRouter(prefix="/auth", tags=["authorization"])
 

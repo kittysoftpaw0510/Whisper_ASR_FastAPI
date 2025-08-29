@@ -30,14 +30,23 @@ COPY . /app
 
 # Build argument to choose GPU deps
 ARG USE_GPU=true
+ARG USE_PIP_CACHE=true
+ENV USE_PIP_CACHE=${USE_PIP_CACHE}
 
-# Install CPU dependencies first
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Install GPU-specific dependencies if requested
-RUN if [ "$USE_GPU" = "true" ]; then \
-pip install --no-cache-dir -r requirements-gpu.txt ; \
-fi
+# Install dependencies with optional pip cache
+RUN if [ "$USE_PIP_CACHE" = "true" ]; then \
+        echo ">>> Installing with pip cache enabled"; \
+        pip install -r requirements.txt && \
+        if [ "$USE_GPU" = "true" ]; then \
+            pip install -r requirements-gpu.txt ; \
+        fi ; \
+    else \
+        echo ">>> Installing with pip cache disabled (--no-cache-dir)"; \
+        pip install --no-cache-dir -r requirements.txt && \
+        if [ "$USE_GPU" = "true" ]; then \
+            pip install --no-cache-dir -r requirements-gpu.txt ; \
+        fi ; \
+    fi
 
 EXPOSE 3751
 

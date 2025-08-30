@@ -4,7 +4,7 @@ import aiohttp
 # -------------------------
 # Configuration
 # -------------------------
-BASE_URL = "http://47.198.193.175:50794"
+BASE_URL = "http://174.91.231.60:40185"
 USERNAME = "testuser"
 PASSWORD = "testpassword"
 AUDIO_FILES = [

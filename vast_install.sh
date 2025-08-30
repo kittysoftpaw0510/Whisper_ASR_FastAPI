@@ -3,10 +3,10 @@ set -e  # Exit on any error
 set -u  # Treat unset variables as errors
 
 echo "=== Updating package lists ==="
-apt update
+apt-get update
 
 echo "=== Installing required packages ==="
-apt install -y mysql-server
+apt-get install -y mysql-server
 
 echo "=== Starting MySQL service ==="
 service mysql start
@@ -14,8 +14,8 @@ service mysql start
 
 echo "=== Configuring MySQL root user and database ==="
 mysql -u root <<MYSQL_SCRIPT
-# ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'password123';
-# FLUSH PRIVILEGES;
+ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'password123';
+FLUSH PRIVILEGES;
 CREATE DATABASE IF NOT EXISTS speechmatic_api;
 MYSQL_SCRIPT
 

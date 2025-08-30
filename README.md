@@ -65,6 +65,8 @@ uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
 ## 🚀Deployment
 ### 🚀Deployment with Vast.ai instance
 
+- You can use vast_install.sh for one-click deployment.
+
 1. Install MySQL Server
 ```bash
 apt update

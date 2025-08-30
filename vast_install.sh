@@ -11,6 +11,7 @@ apt install -y mysql-server
 echo "=== Starting MySQL service ==="
 service mysql start
 
+
 echo "=== Configuring MySQL root user and database ==="
 mysql -u root <<MYSQL_SCRIPT
 # ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'password123';

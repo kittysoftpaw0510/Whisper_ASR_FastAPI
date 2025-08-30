@@ -69,6 +69,8 @@ uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
 ```bash
 apt update
 apt install -y mysql-server
+# Start MySQL in the background
+mysqld_safe &
 ```
 
 2. Clone the repository

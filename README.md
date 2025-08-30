@@ -123,8 +123,8 @@ docker compose down
 ## 👌Test
 ### Curl Script
 ```bash
-curl -X POST http://localhost:3751/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
-curl -X GET http://localhost:3751/whisper/status -H "Authorization: Bearer <token>"
+curl -X POST http://<Target URL>:<Port>/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
+curl -X GET http://<Target URL>:<Port>/whisper/status -H "Authorization: Bearer <token>"
 ```
 
 ### Python Script

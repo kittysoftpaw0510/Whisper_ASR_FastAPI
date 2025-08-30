@@ -13,5 +13,6 @@ python-jose==3.5.0
 slowapi==0.1.9
 passlib==1.7.4
 python-multipart==0.0.20
+pydub
 python-dotenv
 cryptography

@@ -59,7 +59,7 @@ pip install -r requirements.txt
 
 3. Run the server
 ```bash
-uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
 ```
 
 ## 🚀Deployment
@@ -72,7 +72,8 @@ uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
 apt update
 apt install -y mysql-server
 # Start MySQL in the background
-mysqld_safe &
+# mysqld_safe &
+sudo service mysql start
 ```
 
 2. Clone the repository

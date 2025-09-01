@@ -38,7 +38,7 @@ echo "[INFO] Got token: $TOKEN"
 # -------------------------
 for FILE in "${AUDIO_FILES[@]}"; do
   echo "[INFO] Transcribing $FILE ..."
-  RESPONSE=$(curl -s -X POST "$BASE_URL/whisper/transcribe?model_size=$MODEL_SIZE" \
+  RESPONSE=$(curl -s -X POST "$BASE_URL/whisper/transcribe?model_size=$MODEL_SIZE&language=bn" \
     -H "Authorization: Bearer $TOKEN" \
     -F "file=@$FILE;type=audio/wav")
 

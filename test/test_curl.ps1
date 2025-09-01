@@ -35,7 +35,7 @@ Write-Host "[INFO] Got token: $TOKEN"
 # -------------------------
 foreach ($file in $AUDIO_FILES) {
     Write-Host "[INFO] Transcribing $file ..."
-    $response = curl.exe -s -X POST "$BASE_URL/whisper/transcribe?model_size=$MODEL_SIZE" `
+    $response = curl.exe -s -X POST "$BASE_URL/whisper/transcribe?model_size=$MODEL_SIZE&language=bn" `
         -H "Authorization: Bearer $TOKEN" `
         -F "file=@$file;type=audio/wav"
 

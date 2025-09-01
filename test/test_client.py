@@ -77,7 +77,7 @@ async def transcribe_file(session, file_path, token):
         files = {"file": f}
         data = aiohttp.FormData()
         data.add_field("file", f, filename=file_path, content_type="audio/wav")
-        url = f"{BASE_URL}/whisper/transcribe?model_size={MODEL_SIZE}"
+        url = f"{BASE_URL}/whisper/transcribe?model_size={MODEL_SIZE}&language=bn"
         async with session.post(url, headers=headers, data=data) as resp:
             result = await resp.json()
             print(f"Transcribed: [{file_path}] {result}")

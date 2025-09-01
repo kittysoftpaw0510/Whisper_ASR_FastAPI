@@ -143,3 +143,5 @@ config.yaml
 /models/
 /temp_files/
 /tmp/
+
+_backup

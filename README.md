@@ -59,16 +59,21 @@ pip install -r requirements.txt
 
 3. Run the server
 ```bash
-uuvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
 ```
 
 ## 🚀Deployment
 ### 🚀Deployment with Vast.ai instance
 
+- You can use vast_install.sh for one-click deployment.
+
 1. Install MySQL Server
 ```bash
 apt update
 apt install -y mysql-server
+# Start MySQL in the background
+# mysqld_safe &
+sudo service mysql start
 ```
 
 2. Clone the repository
@@ -119,8 +124,8 @@ docker compose down
 ## 👌Test
 ### Curl Script
 ```bash
-curl -X POST http://localhost:3751/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
-curl -X GET http://localhost:3751/whisper/status -H "Authorization: Bearer <token>"
+curl -X POST http://<Target URL>:<Port>/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
+curl -X GET http://<Target URL>:<Port>/whisper/status -H "Authorization: Bearer <token>"
 ```
 
 ### Python Script

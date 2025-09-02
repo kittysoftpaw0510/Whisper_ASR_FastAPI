@@ -4,25 +4,52 @@ import aiohttp
 # -------------------------
 # Configuration
 # -------------------------
-BASE_URL = "http://47.198.193.175:50794"
+BASE_URL = "http://174.91.231.60:40185"
 USERNAME = "testuser"
 PASSWORD = "testpassword"
 AUDIO_FILES = [
-    "audio1.wav",
-    "audio2.wav",
-    "audio3.wav",
-    "audio4.wav",
-    "audio5.wav",
-    "audio1.wav",
-    "audio2.wav",
-    "audio3.wav",
-    "audio4.wav",
-    "audio5.wav",
-    "audio1.wav",
-    "audio2.wav",
-    "audio3.wav",
-    "audio4.wav",
-    "audio5.wav"
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
+    "../test.wav",
+    "../test2.wav",
 ]  # Add as many as you like
 MODEL_SIZE = "large-v2"
 
@@ -50,7 +77,7 @@ async def transcribe_file(session, file_path, token):
         files = {"file": f}
         data = aiohttp.FormData()
         data.add_field("file", f, filename=file_path, content_type="audio/wav")
-        url = f"{BASE_URL}/whisper/transcribe?model_size={MODEL_SIZE}"
+        url = f"{BASE_URL}/whisper/transcribe?model_size={MODEL_SIZE}&language=bn"
         async with session.post(url, headers=headers, data=data) as resp:
             result = await resp.json()
             print(f"Transcribed: [{file_path}] {result}")
@@ -61,10 +88,14 @@ async def transcribe_file(session, file_path, token):
 # -------------------------
 async def get_status(session, token):
     headers = {"Authorization": f"Bearer {token}"}
-    async with session.get(f"{BASE_URL}/whisper/status", headers=headers) as resp:
-        result = await resp.json()
-        print(f"Status: {result}")
-        return result
+    try:
+        async with session.get(f"{BASE_URL}/whisper/status", headers=headers) as resp:
+            result = await resp.json()
+            print(f"Status: {result}")
+            return result
+    except aiohttp.client_exceptions.ServerDisconnectedError as e:
+        print(f"Error: {e}")
+        return None
 
 # -------------------------
 # 🚀 Main function

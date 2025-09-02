@@ -14,6 +14,11 @@ slowapi==0.1.9
 passlib==1.7.4
 python-multipart==0.0.20
 pydub
+scipy
 jiwer
 python-dotenv
 cryptography
+gsutil
+pandas
+openai
+matplotlib

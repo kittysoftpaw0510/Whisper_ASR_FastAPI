@@ -12,7 +12,7 @@ from scipy.io.wavfile import write
 load_dotenv()
 
 # ------------------- Paths -------------------
-PERSISTENT_DIR = "tmp"  # or os.getenv("PERSISTENT_DIR", "tmp")
+PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 MODEL_DIR = f"{PERSISTENT_DIR}/models"  # whisper-medium & whisper-large-v2
 
 # ------------------- vLLM OpenAI API endpoints -------------------

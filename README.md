@@ -96,6 +96,23 @@ nano .env
 
 5. Run the server
 ```bash
+CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium \
+  --port 8001
+  --tensor-parallel-size 1 \
+  --pipeline-parallel-size 1 \
+  --data-parallel-size 1 \
+  --pt-load-map-location '{"": "cuda:0"}'
+
+
+
+CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2 \
+  --port 8002
+  --tensor-parallel-size 1 \
+  --pipeline-parallel-size 1 \
+  --data-parallel-size 1 \
+  --pt-load-map-location '{"": "cuda:1"}'
+
+
 uuvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
 ```
 

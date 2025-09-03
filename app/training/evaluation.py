@@ -42,12 +42,11 @@ NUM_FILES_PER_LANG = 5
 
 # ---------------- Helpers ----------------
 def load_audio(file_path, target_sr=16000):
-    """Load audio with Pedalboard, resample, mono, float32 [-1,1]"""
     with AudioFile(file_path) as f:
         with f.resampled_to(target_sr) as resampled:
             audio_array = resampled.read(resampled.frames)
             if audio_array.ndim > 1:
-                audio_array = audio_array[0]  # use first channel
+                audio_array = audio_array[0]
     return audio_array.astype(np.float32), target_sr
 
 def extract_segment_audio(audio_array, sr, start_sec, end_sec):
@@ -61,14 +60,11 @@ def clean_text(text):
     return " ".join(text.split())
 
 def transcribe(client, model_path, audio_array, sr=16000, language=None):
-    """Single transcription call for batch audio"""
     if len(audio_array) == 0:
         return "", 0.0, 0.0
-
     buffer = io.BytesIO()
     write(buffer, sr, audio_array.astype(np.float32))
     buffer.seek(0)
-
     start = time.time()
     try:
         transcription = client.audio.transcriptions.create(
@@ -78,12 +74,8 @@ def transcribe(client, model_path, audio_array, sr=16000, language=None):
         )
     except Exception as e:
         if "Unsupported language" in str(e):
-            print(f"⚠️ Unsupported language '{language}', retrying with auto-detect...")
             buffer.seek(0)
-            transcription = client.audio.transcriptions.create(
-                file=buffer,
-                model=model_path
-            )
+            transcription = client.audio.transcriptions.create(file=buffer, model=model_path)
         else:
             raise
     latency = time.time() - start
@@ -91,28 +83,23 @@ def transcribe(client, model_path, audio_array, sr=16000, language=None):
     return clean_text(transcription.text.strip()), latency, duration
 
 async def async_transcribe(client, model_path, audio_array, sr=16000, language=None):
-    """Run the blocking transcribe function in a thread for async"""
     return await asyncio.to_thread(transcribe, client, model_path, audio_array, sr, language)
 
 def load_reference(json_path):
     if not json_path.lower().endswith(".json"):
         return "", None, []
-
     try:
         with open(json_path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
         return "", None, []
-
     segments = [seg for seg in data.get("AudioChunk", {}).get("Segments", []) if seg.get("Text", "").strip()]
     if not segments:
         return "", None, []
-
     lang = None
     if "PrimaryLanguage" in segments[0]:
         lang_raw = segments[0]["PrimaryLanguage"][0]
         lang = lang_raw.split("-")[0]
-
     ref_text = clean_text(" ".join(seg["Text"] for seg in segments).strip())
     return ref_text, lang, segments
 
@@ -121,14 +108,13 @@ async def process_file(client, model_path, jf, audio_files, lang):
     base = os.path.splitext(os.path.basename(jf))[0]
     af = next((a for a in audio_files if os.path.splitext(os.path.basename(a))[0] == base), None)
     if not af:
-        return None
+        return None, lang
 
     ref_text, _, segments = load_reference(jf)
     if not ref_text.strip():
-        return None
+        return None, lang
 
     audio_array, sr = load_audio(af)
-
     hyp_text_full = ""
     total_latency = 0.0
     total_audio_sec = 0.0
@@ -157,10 +143,21 @@ async def process_file(client, model_path, jf, audio_files, lang):
             total_audio_sec += dur
 
     if not hyp_text_full.strip():
-        return None
+        return None, lang
 
-    return ref_text.lower(), hyp_text_full.strip().lower(), total_latency, total_audio_sec
+    return (ref_text.lower(), hyp_text_full.strip().lower(), total_latency, total_audio_sec), lang
 
+# ---------------- Async progress wrapper ----------------
+async def run_with_progress(tasks, desc="Processing"):
+    results = []
+    with tqdm(total=len(tasks), desc=desc) as pbar:
+        async def wrapped(task):
+            res = await task
+            pbar.update(1)
+            return res
+        wrapped_tasks = [wrapped(t) for t in tasks]
+        results = await asyncio.gather(*wrapped_tasks)
+    return results
 
 # ---------------- Async evaluation ----------------
 async def evaluate_async():
@@ -199,18 +196,19 @@ async def evaluate_async():
         lang_results = {}
         all_jsons_for_model = [(lang, jf) for lang, jfs in selected_jsons.items() for jf in jfs]
 
-        # Create asyncio tasks for all files
+        # Async tasks with progress
         tasks = [process_file(client, model_path, jf, audio_files, lang) for lang, jf in all_jsons_for_model]
-        for result in tqdm(asyncio.as_completed(tasks), total=len(tasks), desc=f"{model_size} evaluation"):
-            file_result = await result
+        completed_results = await run_with_progress(tasks, desc=f"{model_size} evaluation")
+
+        for file_result, file_lang in completed_results:  # <-- unpack returned lang
             if not file_result:
                 continue
             ref_text, hyp_text_full, latency, total_audio_sec = file_result
-            lang_results.setdefault(lang, {"ground_truths": [], "predictions": [], "total_latency": 0.0, "total_audio_sec": 0.0})
-            lang_results[lang]["ground_truths"].append(ref_text)
-            lang_results[lang]["predictions"].append(hyp_text_full)
-            lang_results[lang]["total_latency"] += latency
-            lang_results[lang]["total_audio_sec"] += total_audio_sec
+            lang_results.setdefault(file_lang, {"ground_truths": [], "predictions": [], "total_latency": 0.0, "total_audio_sec": 0.0})
+            lang_results[file_lang]["ground_truths"].append(ref_text)
+            lang_results[file_lang]["predictions"].append(hyp_text_full)
+            lang_results[file_lang]["total_latency"] += latency
+            lang_results[file_lang]["total_audio_sec"] += total_audio_sec
 
         # Compute metrics
         for lang, data in lang_results.items():
@@ -232,7 +230,6 @@ async def evaluate_async():
     col_widths = [max(len(str(row[i])) for row in results_np) if results_np.size > 0 else len(h)
                   for i, h in enumerate(header)]
     col_widths = [max(col_widths[i], len(header[i])) for i in range(len(header))]
-
     header_row = " | ".join([header[i].ljust(col_widths[i]) for i in range(len(header))])
     print(header_row)
     print("-" * len(header_row))
@@ -244,7 +241,6 @@ async def evaluate_async():
     models = np.unique(results_np[:, 0])
     wer_table = np.zeros((len(languages), len(models)))
     cer_table = np.zeros((len(languages), len(models)))
-
     for i, lang in enumerate(languages):
         for j, model in enumerate(models):
             mask = (results_np[:, 0] == model) & (results_np[:, 1] == lang)

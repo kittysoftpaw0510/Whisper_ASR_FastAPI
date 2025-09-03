@@ -23,6 +23,7 @@ VLLM_SERVERS = {
     "large-v2": "http://localhost:8002/v1"  # large model server
 }
 
+
 def preprocess_audio_array(input_file, target_sr=16000):
     with AudioFile(input_file) as f:
         # Resample audio

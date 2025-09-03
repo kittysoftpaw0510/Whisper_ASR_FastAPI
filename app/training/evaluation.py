@@ -38,7 +38,8 @@ MODEL_PATHS = {
 }
 
 MAX_SEC = 30.0
-NUM_FILES_PER_LANG = 5
+NUM_FILES_PER_LANG = 999999 # MAX_INT to evaluate over whole dataset
+BATCH_SIZE = 10  # max number of JSON files processed at once
 
 # ---------------- Helpers ----------------
 def load_audio(file_path, target_sr=16000):
@@ -148,16 +149,34 @@ async def process_file(client, model_path, jf, audio_files, lang):
     return (ref_text.lower(), hyp_text_full.strip().lower(), total_latency, total_audio_sec), lang
 
 # ---------------- Async progress wrapper ----------------
-async def run_with_progress(tasks, desc="Processing"):
+async def run_with_progress(tasks, batch_size=5, desc="Processing"):
     results = []
-    with tqdm(total=len(tasks), desc=desc) as pbar:
-        async def wrapped(task):
-            res = await task
-            pbar.update(1)
-            return res
-        wrapped_tasks = [wrapped(t) for t in tasks]
-        results = await asyncio.gather(*wrapped_tasks)
+    total = len(tasks)
+
+    # Global progress bar
+    with tqdm(total=total, desc=f"{desc} (global)", position=0, leave=True) as global_pbar:
+        for i in range(0, total, batch_size):
+            batch = tasks[i:i+batch_size]
+
+            # Per-batch progress bar
+            with tqdm(total=len(batch),
+                      desc=f"{desc} (batch {i//batch_size+1})",
+                      position=1,
+                      leave=False) as batch_pbar:
+
+                async def wrapped(task):
+                    res = await task
+                    batch_pbar.update(1)   # update batch bar
+                    global_pbar.update(1)  # update global bar
+                    return res
+
+                # Run all tasks in this batch concurrently
+                batch_results = await asyncio.gather(*[wrapped(t) for t in batch])
+                results.extend(batch_results)
+
     return results
+
+
 
 # ---------------- Async evaluation ----------------
 async def evaluate_async():
@@ -198,7 +217,7 @@ async def evaluate_async():
 
         # Async tasks with progress
         tasks = [process_file(client, model_path, jf, audio_files, lang) for lang, jf in all_jsons_for_model]
-        completed_results = await run_with_progress(tasks, desc=f"{model_size} evaluation")
+        completed_results = await run_with_progress(tasks, batch_size=BATCH_SIZE, desc=f"{model_size} evaluation")
 
         for file_result, file_lang in completed_results:  # <-- unpack returned lang
             if not file_result:

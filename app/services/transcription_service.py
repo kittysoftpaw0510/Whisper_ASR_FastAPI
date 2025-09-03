@@ -6,9 +6,10 @@ import os
 import time
 from collections import deque
 from dotenv import load_dotenv
-from pydub import AudioSegment
 from openai import OpenAI
 from scipy.io.wavfile import write
+
+from pedalboard.io import AudioFile
 
 load_dotenv()
 
@@ -22,13 +23,19 @@ VLLM_SERVERS = {
     "large-v2": "http://localhost:8002/v1"  # large model server
 }
 
-# ------------------- Helper Functions -------------------
 def preprocess_audio_array(input_file, target_sr=16000):
-    audio = AudioSegment.from_file(input_file)
-    audio = audio.set_channels(1)
-    audio = audio.set_frame_rate(target_sr)
-    audio_array = np.array(audio.get_array_of_samples(), dtype=np.float32) / 32768.0
-    return audio_array, target_sr
+    with AudioFile(input_file) as f:
+        # Resample audio
+        with f.resampled_to(target_sr) as resampled:
+            # Read all samples
+            audio = resampled.read(resampled.frames)  # use resampled.frames instead of duration*samplerate
+            
+            if audio.ndim > 1:
+                audio = audio[0]
+            
+            # Already float32 in [-1,1]
+            return audio.astype(np.float32), target_sr
+
 
 def fixed_chunking(audio_array, sr, chunk_sec=20, overlap_sec=1.0):
     chunk_samples = int(chunk_sec * sr)
@@ -88,6 +95,7 @@ class TranscriptionService:
 
         audio_bytes = await file.read()
         audio_array, sr = preprocess_audio_array(io.BytesIO(audio_bytes))
+
         audio_chunks = fixed_chunking(audio_array, sr)
 
         futures = []

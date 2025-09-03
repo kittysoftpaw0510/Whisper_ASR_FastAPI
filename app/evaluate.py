@@ -1,4 +1,5 @@
-from app.training.evaluation import evaluate
+import asyncio
+from app.training.evaluation import evaluate_async
 
 if __name__ == "__main__":
-    evaluate()
+    asyncio.run(evaluate_async())

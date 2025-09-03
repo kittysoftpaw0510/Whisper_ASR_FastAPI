@@ -48,4 +48,4 @@ def ensure_download_models(models=[]):
         print(f"✅ {model_name} fully downloaded into {target_dir}")
 
 if __name__ == "__main__":
-    ensure_download_models(["tiny"])
+    ensure_download_models(["medium", "large-v2"])

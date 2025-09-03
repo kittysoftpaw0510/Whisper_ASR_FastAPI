@@ -74,11 +74,19 @@ apt install -y mysql-server
 # Start MySQL in the background
 # mysqld_safe &
 sudo service mysql start
+
+# config
+mysql -u root <<MYSQL_SCRIPT
+ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'password123';
+FLUSH PRIVILEGES;
+CREATE DATABASE IF NOT EXISTS speechmatic_api;
+MYSQL_SCRIPT
 ```
 
 2. Clone the repository
 ```bash
 git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+cd api.shobdo.ai
 ```
 
 3. Install dependencies
@@ -113,7 +121,7 @@ CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2 \
   --pt-load-map-location '{"": "cuda:1"}'
 
 
-uuvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
+uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
 ```
 
 ### 🚀Deployment with Docker

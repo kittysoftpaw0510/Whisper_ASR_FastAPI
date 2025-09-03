@@ -2,6 +2,7 @@ import asyncio
 import io
 import numpy as np
 import re
+import os
 import time
 from collections import deque
 from dotenv import load_dotenv

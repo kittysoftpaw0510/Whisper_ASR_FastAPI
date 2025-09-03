@@ -37,7 +37,10 @@ MODEL_PATHS = {
     "large-v2": f"{MODEL_DIR}/whisper-large-v2"
 }
 
+MAX_SEC = 30.0  # max allowed by API
+
 NUM_FILES_PER_LANG = 5  # Select 5 random files per language
+
 
 # ---------------- Helpers ----------------
 def load_audio(file_path, target_sr=16000):
@@ -59,32 +62,65 @@ def clean_text(text):
 def transcribe(client, model_path, audio_array, sr=16000, language=None):
     if len(audio_array) == 0:
         return "", 0.0, 0.0
+
     buffer = io.BytesIO()
     write(buffer, sr, audio_array.astype(np.float32))
     buffer.seek(0)
 
     start = time.time()
-    transcription = client.audio.transcriptions.create(
-        file=buffer,
-        model=model_path,
-        language=language
-    )
+    try:
+        # try with language if provided
+        transcription = client.audio.transcriptions.create(
+            file=buffer,
+            model=model_path,
+            language=language if language else None
+        )
+    except Exception as e:
+        if "Unsupported language" in str(e):
+            print(f"⚠️ Unsupported language '{language}', retrying with auto-detect...")
+            buffer.seek(0)  # reset buffer for retry
+            transcription = client.audio.transcriptions.create(
+                file=buffer,
+                model=model_path
+            )
+        else:
+            raise
+
     latency = time.time() - start
     duration = len(audio_array) / sr
     return clean_text(transcription.text.strip()), latency, duration
 
+
 def load_reference(json_path):
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    segments = [seg for seg in data["AudioChunk"]["Segments"] if seg.get("Text", "").strip()]
+    # Ensure file ends with .json
+    if not json_path.lower().endswith(".json"):
+        return "", None, []
+
+    try:
+        # Try reading the file with UTF-8, ignore invalid characters
+        with open(json_path, "r", encoding="utf-8", errors="ignore") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Skip invalid JSON files
+        print(f"Skipping invalid JSON: {json_path}")
+        return "", None, []
+
+    # Filter segments with non-empty text
+    segments = [seg for seg in data.get("AudioChunk", {}).get("Segments", []) if seg.get("Text", "").strip()]
     if not segments:
         return "", None, []
+
+    # Detect language from first segment if available
     lang = None
     if "PrimaryLanguage" in segments[0]:
         lang_raw = segments[0]["PrimaryLanguage"][0]
         lang = lang_raw.split("-")[0]
+
+    # Combine all segment texts
     ref_text = clean_text(" ".join(seg["Text"] for seg in segments).strip())
+
     return ref_text, lang, segments
+
 
 # ---------------- Evaluation ----------------
 def evaluate():
@@ -144,17 +180,34 @@ def evaluate():
             total_latency = 0.0
             total_audio_sec = 0.0
 
+            MAX_SEC = 30.0  # max allowed by API
+
             for seg in segments:
                 seg_audio = extract_segment_audio(audio, seg["StartTime"], seg["EndTime"])
                 seg_array = np.array(seg_audio.get_array_of_samples(), dtype=np.float32) / 32768.0
+                duration = len(seg_array) / sr
 
-                if len(seg_array) < sr * 0.2:  # Skip <0.2 sec
+                if duration < 0.2:  # skip very short
                     continue
 
-                hyp_text, latency, duration = transcribe(client, model_path, seg_array, sr, language=lang)
-                hyp_text_full += hyp_text + " "
-                total_latency += latency
-                total_audio_sec += duration
+                # If segment too long, split
+                if duration > MAX_SEC:
+                    num_splits = int(np.ceil(duration / MAX_SEC))
+                    split_size = int(len(seg_array) / num_splits)
+                    for i in range(num_splits):
+                        start_idx = i * split_size
+                        end_idx = min((i+1) * split_size, len(seg_array))
+                        sub_array = seg_array[start_idx:end_idx]
+                        hyp_text, latency, dur = transcribe(client, model_path, sub_array, sr, language=lang)
+                        hyp_text_full += hyp_text + " "
+                        total_latency += latency
+                        total_audio_sec += dur
+                else:
+                    hyp_text, latency, dur = transcribe(client, model_path, seg_array, sr, language=lang)
+                    hyp_text_full += hyp_text + " "
+                    total_latency += latency
+                    total_audio_sec += dur
+
 
             if not hyp_text_full.strip():
                 continue

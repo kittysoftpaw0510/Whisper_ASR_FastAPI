@@ -12,6 +12,7 @@ from scipy.io.wavfile import write
 from dotenv import load_dotenv
 import matplotlib.pyplot as plt
 from pedalboard.io import AudioFile
+import asyncio
 
 load_dotenv()
 
@@ -60,6 +61,7 @@ def clean_text(text):
     return " ".join(text.split())
 
 def transcribe(client, model_path, audio_array, sr=16000, language=None):
+    """Single transcription call for batch audio"""
     if len(audio_array) == 0:
         return "", 0.0, 0.0
 
@@ -88,6 +90,10 @@ def transcribe(client, model_path, audio_array, sr=16000, language=None):
     duration = len(audio_array) / sr
     return clean_text(transcription.text.strip()), latency, duration
 
+async def async_transcribe(client, model_path, audio_array, sr=16000, language=None):
+    """Run the blocking transcribe function in a thread for async"""
+    return await asyncio.to_thread(transcribe, client, model_path, audio_array, sr, language)
+
 def load_reference(json_path):
     if not json_path.lower().endswith(".json"):
         return "", None, []
@@ -110,11 +116,57 @@ def load_reference(json_path):
     ref_text = clean_text(" ".join(seg["Text"] for seg in segments).strip())
     return ref_text, lang, segments
 
-# ---------------- Evaluation ----------------
-def evaluate():
-    
+# ---------------- Async file processing ----------------
+async def process_file(client, model_path, jf, audio_files, lang):
+    base = os.path.splitext(os.path.basename(jf))[0]
+    af = next((a for a in audio_files if os.path.splitext(os.path.basename(a))[0] == base), None)
+    if not af:
+        return None
+
+    ref_text, _, segments = load_reference(jf)
+    if not ref_text.strip():
+        return None
+
+    audio_array, sr = load_audio(af)
+
+    hyp_text_full = ""
+    total_latency = 0.0
+    total_audio_sec = 0.0
+
+    for seg in segments:
+        seg_array = extract_segment_audio(audio_array, sr, seg["StartTime"], seg["EndTime"])
+        duration = len(seg_array) / sr
+        if duration < 0.2:
+            continue
+
+        if duration > MAX_SEC:
+            num_splits = int(np.ceil(duration / MAX_SEC))
+            split_size = int(len(seg_array) / num_splits)
+            for i in range(num_splits):
+                start_idx = i * split_size
+                end_idx = min((i+1) * split_size, len(seg_array))
+                sub_array = seg_array[start_idx:end_idx]
+                hyp_text, latency, dur = await async_transcribe(client, model_path, sub_array, sr, language=lang)
+                hyp_text_full += hyp_text + " "
+                total_latency += latency
+                total_audio_sec += dur
+        else:
+            hyp_text, latency, dur = await async_transcribe(client, model_path, seg_array, sr, language=lang)
+            hyp_text_full += hyp_text + " "
+            total_latency += latency
+            total_audio_sec += dur
+
+    if not hyp_text_full.strip():
+        return None
+
+    return ref_text.lower(), hyp_text_full.strip().lower(), total_latency, total_audio_sec
+
+
+# ---------------- Async evaluation ----------------
+async def evaluate_async():
     results = []
 
+    # Gather JSON and audio files
     json_files = [os.path.join(root, f)
                   for root, _, files in os.walk(DATASET_TRANS_DIR)
                   for f in files if f.endswith(".json")]
@@ -126,7 +178,7 @@ def evaluate():
         print("No JSON or audio files found. Check paths.")
         return
 
-    # Map JSONs by language
+    # Map JSONs by language and select subset
     lang_json_map = {}
     for jf in json_files:
         ref_text, lang, _ = load_reference(jf)
@@ -135,11 +187,10 @@ def evaluate():
         if not lang:
             lang = os.path.basename(os.path.dirname(jf))
         lang_json_map.setdefault(lang, []).append(jf)
-
-    # Random selection per language
     selected_jsons = {lang: random.sample(files, min(NUM_FILES_PER_LANG, len(files)))
                       for lang, files in lang_json_map.items()}
 
+    # Evaluate each model
     for model_size, base_url in VLLM_SERVERS.items():
         print(f"\nEvaluating {model_size} ...")
         client = OpenAI(api_key="EMPTY", base_url=base_url)
@@ -148,116 +199,63 @@ def evaluate():
         lang_results = {}
         all_jsons_for_model = [(lang, jf) for lang, jfs in selected_jsons.items() for jf in jfs]
 
-        for lang, jf in tqdm(all_jsons_for_model, desc=f"{model_size} evaluation"):
-            base = os.path.splitext(os.path.basename(jf))[0]
-            af = next((a for a in audio_files if os.path.splitext(os.path.basename(a))[0] == base), None)
-            if not af:
+        # Create asyncio tasks for all files
+        tasks = [process_file(client, model_path, jf, audio_files, lang) for lang, jf in all_jsons_for_model]
+        for result in tqdm(asyncio.as_completed(tasks), total=len(tasks), desc=f"{model_size} evaluation"):
+            file_result = await result
+            if not file_result:
                 continue
-
-            ref_text, _, segments = load_reference(jf)
-            if not ref_text.strip():
-                continue
-
-            audio_array, sr = load_audio(af)
-
-            hyp_text_full = ""
-            total_latency = 0.0
-            total_audio_sec = 0.0
-
-            for seg in segments:
-                seg_array = extract_segment_audio(audio_array, sr, seg["StartTime"], seg["EndTime"])
-                duration = len(seg_array) / sr
-                if duration < 0.2:
-                    continue
-
-                if duration > MAX_SEC:
-                    num_splits = int(np.ceil(duration / MAX_SEC))
-                    split_size = int(len(seg_array) / num_splits)
-                    for i in range(num_splits):
-                        start_idx = i * split_size
-                        end_idx = min((i+1) * split_size, len(seg_array))
-                        sub_array = seg_array[start_idx:end_idx]
-                        hyp_text, latency, dur = transcribe(client, model_path, sub_array, sr, language=lang)
-                        hyp_text_full += hyp_text + " "
-                        total_latency += latency
-                        total_audio_sec += dur
-                else:
-                    hyp_text, latency, dur = transcribe(client, model_path, seg_array, sr, language=lang)
-                    hyp_text_full += hyp_text + " "
-                    total_latency += latency
-                    total_audio_sec += dur
-
-            hyp_text_full = hyp_text_full.strip()
-            if not hyp_text_full:
-                continue
-
-            if lang not in lang_results:
-                lang_results[lang] = {"ground_truths": [], "predictions": [], "total_latency": 0.0, "total_audio_sec": 0.0}
-
-            lang_results[lang]["ground_truths"].append(ref_text.lower())
-            lang_results[lang]["predictions"].append(hyp_text_full.lower())
-            lang_results[lang]["total_latency"] += total_latency
+            ref_text, hyp_text_full, latency, total_audio_sec = file_result
+            lang_results.setdefault(lang, {"ground_truths": [], "predictions": [], "total_latency": 0.0, "total_audio_sec": 0.0})
+            lang_results[lang]["ground_truths"].append(ref_text)
+            lang_results[lang]["predictions"].append(hyp_text_full)
+            lang_results[lang]["total_latency"] += latency
             lang_results[lang]["total_audio_sec"] += total_audio_sec
 
-        # Compute metrics and store in numpy-friendly format
+        # Compute metrics
         for lang, data in lang_results.items():
             wer = jiwer.wer(data["ground_truths"], data["predictions"]) * 100
             cer = jiwer.cer(data["ground_truths"], data["predictions"]) * 100
             avg_latency = data["total_latency"] / len(data["predictions"])
             rtf = data["total_latency"] / data["total_audio_sec"] if data["total_audio_sec"] > 0 else 0
-
             results.append([model_size, lang, round(wer, 2), round(cer, 2), round(rtf, 3), round(avg_latency, 3)])
 
     # Convert results to numpy array
     results_np = np.array(results, dtype=object)
 
-    # Print results table
-    print("\n=== Evaluation Results ===")
-    header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
-    print("\t".join(header))
-    for row in results_np:
-        print("\t".join(map(str, row)))
-
     # Save to CSV
+    header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
     np.savetxt(OUTPUT_CSV, results_np, delimiter=",", fmt="%s", header=",".join(header), comments="")
 
-    # Print results table
+    # Pretty print
     print("\n=== Evaluation Results ===")
-    header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
-
-    # Compute column widths for pretty printing
-    col_widths = [max(len(str(row[i])) for row in results_np) if results_np.size > 0 else len(h) 
-                for i, h in enumerate(header)]
+    col_widths = [max(len(str(row[i])) for row in results_np) if results_np.size > 0 else len(h)
+                  for i, h in enumerate(header)]
     col_widths = [max(col_widths[i], len(header[i])) for i in range(len(header))]
 
-    # Print header
     header_row = " | ".join([header[i].ljust(col_widths[i]) for i in range(len(header))])
     print(header_row)
     print("-" * len(header_row))
-
-    # Print each row
     for row in results_np:
         print(" | ".join([str(row[i]).ljust(col_widths[i]) for i in range(len(header))]))
 
-
     # Optional: WER/CER pivot tables for plotting
-    languages = np.unique(results_np[:,1])
-    models = np.unique(results_np[:,0])
-
+    languages = np.unique(results_np[:, 1])
+    models = np.unique(results_np[:, 0])
     wer_table = np.zeros((len(languages), len(models)))
     cer_table = np.zeros((len(languages), len(models)))
 
     for i, lang in enumerate(languages):
         for j, model in enumerate(models):
-            mask = (results_np[:,0] == model) & (results_np[:,1] == lang)
+            mask = (results_np[:, 0] == model) & (results_np[:, 1] == lang)
             if np.any(mask):
-                wer_table[i,j] = results_np[mask,2].astype(float)
-                cer_table[i,j] = results_np[mask,3].astype(float)
+                wer_table[i, j] = results_np[mask, 2].astype(float)
+                cer_table[i, j] = results_np[mask, 3].astype(float)
 
-    # Plotting
-    plt.figure(figsize=(10,6))
+    # Plot WER
+    plt.figure(figsize=(10, 6))
     for j, model in enumerate(models):
-        plt.bar(np.arange(len(languages)) + j*0.2, wer_table[:,j], width=0.2, label=model)
+        plt.bar(np.arange(len(languages)) + j * 0.2, wer_table[:, j], width=0.2, label=model)
     plt.xticks(np.arange(len(languages)) + 0.2, languages, rotation=45)
     plt.ylabel("WER (%)")
     plt.title("WER Comparison by Model")
@@ -266,9 +264,10 @@ def evaluate():
     plt.savefig(os.path.join(OUTPUT_DIR, "wer_comparison.png"))
     plt.close()
 
-    plt.figure(figsize=(10,6))
+    # Plot CER
+    plt.figure(figsize=(10, 6))
     for j, model in enumerate(models):
-        plt.bar(np.arange(len(languages)) + j*0.2, cer_table[:,j], width=0.2, label=model)
+        plt.bar(np.arange(len(languages)) + j * 0.2, cer_table[:, j], width=0.2, label=model)
     plt.xticks(np.arange(len(languages)) + 0.2, languages, rotation=45)
     plt.ylabel("CER (%)")
     plt.title("CER Comparison by Model")
@@ -276,3 +275,7 @@ def evaluate():
     plt.tight_layout()
     plt.savefig(os.path.join(OUTPUT_DIR, "cer_comparison.png"))
     plt.close()
+
+# ---------------- Run async evaluation ----------------
+if __name__ == "__main__":
+    asyncio.run(evaluate_async())

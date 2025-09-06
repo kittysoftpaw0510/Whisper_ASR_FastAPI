@@ -1,7 +1,9 @@
 import os
 import re
 import json
+import time
 import torch
+import shutil
 import numpy as np
 import evaluate
 from dataclasses import dataclass
@@ -14,15 +16,16 @@ from transformers import (
     WhisperProcessor,
     WhisperForConditionalGeneration,
     Seq2SeqTrainer,
-    Seq2SeqTrainingArguments
+    Seq2SeqTrainingArguments,
+    TrainerCallback
 )
 from peft import LoraConfig, get_peft_model
 
 # ---------------- Config ----------------
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
-AUDIO_DIR = os.path.join(PERSISTENT_DIR, "dataset/evaluation/audio")
-JSON_DIR = os.path.join(PERSISTENT_DIR, "dataset/evaluation/transcription")
-OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "whisper-finetuned-multilang")
+AUDIO_DIR = os.path.join(PERSISTENT_DIR, "dataset/training/audio")
+JSON_DIR = os.path.join(PERSISTENT_DIR, "dataset/training/transcription")
+OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "models", "whisper-finetuned-multilang")
 
 MODEL_NAME = "openai/whisper-small"   # change to medium, large-v2, etc.
 TASK = "transcribe"
@@ -88,7 +91,6 @@ dataset = DatasetDict({"train": dataset["train"], "test": dataset["test"]})
 
 # ---------------- Preprocessing ----------------
 feature_extractor = WhisperFeatureExtractor.from_pretrained(MODEL_NAME)
-# multilingual tokenizer (don’t fix language at tokenizer-level)
 tokenizer = WhisperTokenizer.from_pretrained(MODEL_NAME, task=TASK)
 processor = WhisperProcessor.from_pretrained(MODEL_NAME, task=TASK)
 
@@ -145,6 +147,37 @@ def compute_metrics(pred):
     wer = wer_metric.compute(predictions=pred_str, references=label_str)
     return {"wer": wer}
 
+# ---------------- Hourly Checkpoint Callback ----------------
+class HourlyCheckpointCallback(TrainerCallback):
+    def __init__(self, save_dir, interval_seconds=3600, keep_last=2):
+        self.save_dir = save_dir
+        self.interval = interval_seconds
+        self.keep_last = keep_last
+        self.last_save_time = None
+        self.saved = []
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        self.last_save_time = time.time()
+        return control
+
+    def on_step_end(self, args, state, control, **kwargs):
+        now = time.time()
+        if now - self.last_save_time >= self.interval:
+            checkpoint_dir = f"{self.save_dir}/hourly-{int(state.global_step)}"
+            kwargs["model"].save_pretrained(checkpoint_dir)
+            kwargs["tokenizer"].save_pretrained(checkpoint_dir)
+            print(f"\n[HourlyCheckpoint] Saved fallback checkpoint at step {state.global_step} → {checkpoint_dir}")
+            self.last_save_time = now
+
+            # manage old checkpoints
+            self.saved.append(checkpoint_dir)
+            if len(self.saved) > self.keep_last:
+                old = self.saved.pop(0)
+                if os.path.exists(old):
+                    shutil.rmtree(old, ignore_errors=True)
+                    print(f"[HourlyCheckpoint] Removed old checkpoint {old}")
+        return control
+
 # ---------------- Training ----------------
 training_args = Seq2SeqTrainingArguments(
     output_dir=OUTPUT_DIR,
@@ -164,6 +197,8 @@ training_args = Seq2SeqTrainingArguments(
     push_to_hub=False
 )
 
+hourly_callback = HourlyCheckpointCallback(save_dir=OUTPUT_DIR, interval_seconds=3600, keep_last=2)
+
 trainer = Seq2SeqTrainer(
     args=training_args,
     model=model,
@@ -171,12 +206,13 @@ trainer = Seq2SeqTrainer(
     eval_dataset=dataset["test"],
     data_collator=data_collator,
     compute_metrics=compute_metrics,
-    tokenizer=processor.feature_extractor
+    tokenizer=processor.feature_extractor,
+    callbacks=[hourly_callback]
 )
 
 trainer.train()
 
-# ---------------- Save ----------------
+# ---------------- Save final ----------------
 trainer.save_model(OUTPUT_DIR)
 processor.save_pretrained(OUTPUT_DIR)
 print(f"Multilingual fine-tuned model saved at {OUTPUT_DIR}")

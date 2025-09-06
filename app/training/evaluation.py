@@ -1,296 +1,542 @@
+# app/training/evaluation.py
 import os
 import io
-import json
-import time
 import re
-import random
-import jiwer
-import numpy as np
-from tqdm import tqdm
-from openai import OpenAI
-from scipy.io.wavfile import write
-from dotenv import load_dotenv
-import matplotlib.pyplot as plt
-from pedalboard.io import AudioFile
+import json
+import sys
+import time
 import asyncio
+import logging
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
-load_dotenv()
+import numpy as np
+import jiwer
+from tqdm import tqdm
+
+import torch  # used to enumerate GPUs and enable TF32 fast paths
+from pedalboard.io import AudioFile  # for cheap duration probing
+
+from app.services.transcription_service import TranscriptionService
+from app.utils.chunker import Chunker  # your VAD chunker
+
+# Unbuffered stdout for consistent prints with tqdm
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+
+# (optional) small matmul speedup on Ampere+
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
+
+logging.getLogger().setLevel(logging.WARNING)
+log = logging.getLogger("eval")
+logging.getLogger("TranscriptionService").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ---------------- Config ----------------
-PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
-MODEL_DIR = f"{PERSISTENT_DIR}/models"
+PERSISTENT_DIR     = os.getenv("PERSISTENT_DIR", "tmp")
+DATASET_AUDIO_DIR  = os.path.join(PERSISTENT_DIR, "dataset/evaluation/audio")
+DATASET_TRANS_DIR  = os.path.join(PERSISTENT_DIR, "dataset/evaluation/transcription")
 
-DATASET_AUDIO_DIR = os.path.join(PERSISTENT_DIR, "dataset/evaluation/audio")
-DATASET_TRANS_DIR = os.path.join(PERSISTENT_DIR, "dataset/evaluation/transcription")
+# Preprocessed (16k, VAD) cache
+PREPROC_DIR        = os.path.join(PERSISTENT_DIR, "evaluation_preprocessed_vad16k")
+os.makedirs(PREPROC_DIR, exist_ok=True)
 
-OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "evaluation_results")
+OUTPUT_DIR         = os.path.join(PERSISTENT_DIR, "evaluation_results")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
-OUTPUT_CSV = os.path.join(OUTPUT_DIR, "evaluation_results_multilang.csv")
+OUTPUT_CSV         = os.path.join(OUTPUT_DIR, "evaluation_results_summary.csv")
 
-VLLM_SERVERS = {
-    "medium": "http://localhost:8001/v1",
-    "large-v2": "http://localhost:8002/v1"
-}
+# Evaluate models sequentially (one-by-one)
+MODEL_SIZES        = os.getenv("MODEL_SIZES", "medium,large-v2").split(",")
+NUM_FILES_PER_LANG = int(os.getenv("NUM_FILES_PER_LANG", "999_999"))
 
-MODEL_PATHS = {
-    "medium": f"{MODEL_DIR}/whisper-medium",
-    "large-v2": f"{MODEL_DIR}/whisper-large-v2"
-}
+# Transcription concurrency (network side)
+FILES_INFLIGHT     = int(os.getenv("FILES_INFLIGHT", "8"))      # concurrent files being transcribed
+CHUNKS_INFLIGHT    = int(os.getenv("CHUNKS_INFLIGHT", "32"))    # concurrent chunk requests overall
 
-MAX_SEC = 30.0
-NUM_FILES_PER_LANG = 999999 # MAX_INT to evaluate over whole dataset
-BATCH_SIZE = 10  # max number of JSON files processed at once
+# VAD preprocess params (chunk_size MUST be < 30s)
+VAD_CHUNK_SEC_REQ  = float(os.getenv("VAD_CHUNK_SEC", "29.0"))
+VAD_CHUNK_SEC      = min(VAD_CHUNK_SEC_REQ, 29.0 - 1e-3)
+
+# Multi-GPU VAD: comma-sep GPU ids, or auto-detect all available
+VAD_GPU_IDS_ENV    = os.getenv("VAD_GPU_IDS", "").strip()
+VAD_ONSET          = float(os.getenv("VAD_ONSET", "0.500"))
+VAD_OFFSET         = float(os.getenv("VAD_OFFSET", "0.363"))
+VAD_WORKERS_PER_GPU = int(os.getenv("VAD_WORKERS_PER_GPU", "3"))
+
+# Languages without whitespace; WER computed at char-level for these
+NO_SPACE_LANGS = {"Japanese", "Chinese", "Thai", "Lao", "Khmer", "Burmese", "Tibetan"}
 
 # ---------------- Helpers ----------------
-def load_audio(file_path, target_sr=16000):
-    with AudioFile(file_path) as f:
-        with f.resampled_to(target_sr) as resampled:
-            audio_array = resampled.read(resampled.frames)
-            if audio_array.ndim > 1:
-                audio_array = audio_array[0]
-    return audio_array.astype(np.float32), target_sr
+def clean_text(s: Optional[str]) -> str:
+    return " ".join(re.sub(r"<\|.*?\|>", "", s or "").split())
 
-def extract_segment_audio(audio_array, sr, start_sec, end_sec):
-    start_idx = int(start_sec * sr)
-    end_idx = int(end_sec * sr)
-    return audio_array[start_idx:end_idx]
-
-def clean_text(text):
-    text = re.sub(r"<\|.*?\|>", "", text)
-    text = re.sub(r"<.*?>", "", text)
-    return " ".join(text.split())
-
-def transcribe(client, model_path, audio_array, sr=16000, language=None):
-    if len(audio_array) == 0:
-        return "", 0.0, 0.0
-    buffer = io.BytesIO()
-    write(buffer, sr, audio_array.astype(np.float32))
-    buffer.seek(0)
-    start = time.time()
+def robust_load_json(path: str) -> Optional[dict]:
     try:
-        transcription = client.audio.transcriptions.create(
-            file=buffer,
-            model=model_path,
-            language=language
-        )
+        with open(path, "rb") as f:
+            b = f.read()
     except Exception as e:
-        if "Unsupported language" in str(e):
-            buffer.seek(0)
-            transcription = client.audio.transcriptions.create(file=buffer, model=model_path)
-        else:
-            raise
-    latency = time.time() - start
-    duration = len(audio_array) / sr
-    return clean_text(transcription.text.strip()), latency, duration
+        log.warning(f"[skip] cannot read file: {path} ({e})")
+        return None
 
-async def async_transcribe(client, model_path, audio_array, sr=16000, language=None):
-    return await asyncio.to_thread(transcribe, client, model_path, audio_array, sr, language)
+    def try_dec(enc: str, ignore_errors: bool = False) -> Optional[dict]:
+        try:
+            txt = b.decode(enc, errors="ignore" if ignore_errors else "strict").strip()
+            return json.loads(txt)
+        except Exception:
+            return None
 
-def load_reference(json_path):
-    if not json_path.lower().endswith(".json"):
-        return "", None, []
-    try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        return "", None, []
-    segments = [seg for seg in data.get("AudioChunk", {}).get("Segments", []) if seg.get("Text", "").strip()]
-    if not segments:
-        return "", None, []
-    lang = None
-    if "PrimaryLanguage" in segments[0]:
-        lang_raw = segments[0]["PrimaryLanguage"][0]
-        lang = lang_raw.split("-")[0]
-    ref_text = clean_text(" ".join(seg["Text"] for seg in segments).strip())
-    return ref_text, lang, segments
+    for enc in ("utf-8", "utf-8-sig", "cp1252", "latin-1"):
+        obj = try_dec(enc, ignore_errors=False)
+        if obj is not None:
+            return obj
+    for enc in ("utf-8", "utf-8-sig", "cp1252", "latin-1"):
+        obj = try_dec(enc, ignore_errors=True)
+        if obj is not None:
+            return obj
 
-# ---------------- Async file processing ----------------
-async def process_file(client, model_path, jf, audio_files, lang):
-    base = os.path.splitext(os.path.basename(jf))[0]
-    af = next((a for a in audio_files if os.path.splitext(os.path.basename(a))[0] == base), None)
-    if not af:
-        return None, lang
-
-    ref_text, _, segments = load_reference(jf)
-    if not ref_text.strip():
-        return None, lang
-
-    audio_array, sr = load_audio(af)
-    hyp_text_full = ""
-    total_latency = 0.0
-    total_audio_sec = 0.0
-
-    for seg in segments:
-        seg_array = extract_segment_audio(audio_array, sr, seg["StartTime"], seg["EndTime"])
-        duration = len(seg_array) / sr
-        if duration < 0.2:
+    # NDJSON fallback
+    for enc in ("utf-8", "utf-8-sig", "cp1252", "latin-1"):
+        try:
+            txt = b.decode(enc, errors="ignore")
+            for line in txt.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict) and "AudioChunk" in obj:
+                        return obj
+                except Exception:
+                    continue
+        except Exception:
             continue
 
-        if duration > MAX_SEC:
-            num_splits = int(np.ceil(duration / MAX_SEC))
-            split_size = int(len(seg_array) / num_splits)
-            for i in range(num_splits):
-                start_idx = i * split_size
-                end_idx = min((i+1) * split_size, len(seg_array))
-                sub_array = seg_array[start_idx:end_idx]
-                hyp_text, latency, dur = await async_transcribe(client, model_path, sub_array, sr, language=lang)
-                hyp_text_full += hyp_text + " "
-                total_latency += latency
-                total_audio_sec += dur
-        else:
-            hyp_text, latency, dur = await async_transcribe(client, model_path, seg_array, sr, language=lang)
-            hyp_text_full += hyp_text + " "
-            total_latency += latency
-            total_audio_sec += dur
+    log.warning(f"[skip] JSON parse failed: {path}")
+    return None
 
-    if not hyp_text_full.strip():
-        return None, lang
+def read_reference(json_path: str) -> Optional[str]:
+    obj = robust_load_json(json_path)
+    if not isinstance(obj, dict):
+        return None
+    segs = [s for s in obj.get("AudioChunk", {}).get("Segments", []) if (s.get("Text") or "").strip()]
+    return clean_text(" ".join(s["Text"] for s in segs)) if segs else None
 
-    return (ref_text.lower(), hyp_text_full.strip().lower(), total_latency, total_audio_sec), lang
+def read_file_bytes(path: str) -> Optional[bytes]:
+    try:
+        with open(path, "rb", buffering=1024 * 1024) as f:
+            return f.read()
+    except Exception as e:
+        log.warning(f"[skip] cannot read audio: {path} ({e})")
+        return None
 
-# ---------------- Async progress wrapper ----------------
-async def run_with_progress(tasks, batch_size=5, desc="Processing"):
-    results = []
-    total = len(tasks)
+def duration_sec(path: str) -> float:
+    try:
+        with AudioFile(path) as f:
+            return float(f.frames) / float(f.samplerate or 1.0)
+    except Exception:
+        return 0.0
 
-    # Global progress bar
-    with tqdm(total=total, desc=f"{desc} (global)", position=0, leave=True) as global_pbar:
-        for i in range(0, total, batch_size):
-            batch = tasks[i:i+batch_size]
+class InMemoryUpload:
+    def __init__(self, b: bytes): self._b = b
+    async def read(self) -> bytes:  return self._b
 
-            # Per-batch progress bar
-            with tqdm(total=len(batch),
-                      desc=f"{desc} (batch {i//batch_size+1})",
-                      position=1,
-                      leave=False) as batch_pbar:
+@dataclass
+class FileJob:
+    lang: str                 # name from JSON folder (e.g., "Hindi")
+    lang_code: Optional[str]  # ISO-639-1 from audio path (e.g., "hi")
+    base: str
+    ref: str
+    audio_path: str
+    size_bytes: int
 
-                async def wrapped(task):
-                    res = await task
-                    batch_pbar.update(1)   # update batch bar
-                    global_pbar.update(1)  # update global bar
-                    return res
+@dataclass
+class PreprocIndex:
+    lang: str
+    lang_code: Optional[str]
+    base: str
+    ref: str
+    chunks: List[str]   # ordered chunk .wav paths
 
-                # Run all tasks in this batch concurrently
-                batch_results = await asyncio.gather(*[wrapped(t) for t in batch])
-                results.extend(batch_results)
+def merge_transcripts(transcripts: List[str], overlap_words: int = 10) -> str:
+    out, prev_words = [], []
+    for text in transcripts:
+        words = text.split()
+        if prev_words:
+            k = min(overlap_words, len(words), len(prev_words))
+            if k > 0 and words[:k] == prev_words[-k:]:
+                words = words[k:]
+        out.append(" ".join(words))
+        prev_words = words
+    return "\n".join(out)
 
-    return results
+def char_tokenize(s: str) -> str:
+    return " ".join(list(s))
 
+def extract_lang_code_from_audio_path(audio_file_path: str) -> Optional[str]:
+    """
+    Expect: .../evaluation/audio/Hindi-hi/chunks/xxx.mp3  -> returns 'hi'
+    Accept 2-3 letter codes, optionally with region (xx-YY) -> returns primary xx
+    """
+    try:
+        lang_dir = os.path.basename(os.path.dirname(os.path.dirname(audio_file_path)))
+        if "-" in lang_dir:
+            suffix = lang_dir.split("-")[-1].lower()
+            if re.fullmatch(r"[a-z]{2,3}(-[a-z]{2})?", suffix):
+                return suffix.split("-")[0]
+    except Exception:
+        pass
+    return None
 
-
-# ---------------- Async evaluation ----------------
-async def evaluate_async():
-    results = []
-
-    # Gather JSON and audio files
-    json_files = [os.path.join(root, f)
-                  for root, _, files in os.walk(DATASET_TRANS_DIR)
-                  for f in files if f.endswith(".json")]
-    audio_files = [os.path.join(root, f)
-                   for root, _, files in os.walk(DATASET_AUDIO_DIR)
-                   for f in files if f.endswith((".mp3", ".wav"))]
+# ---------------- Scan & match ----------------
+def find_jobs() -> Tuple[List[FileJob], int, int]:
+    json_files = [os.path.join(r, f)
+                  for r,_,fs in os.walk(DATASET_TRANS_DIR)
+                  for f in fs if f.endswith(".json")]
+    audio_files = [os.path.join(r, f)
+                   for r,_,fs in os.walk(DATASET_AUDIO_DIR)
+                   for f in fs if f.lower().endswith((".mp3",".wav",".flac",".m4a",".ogg",".aac"))]
 
     if not json_files or not audio_files:
-        print("No JSON or audio files found. Check paths.")
+        raise RuntimeError("No JSON or audio files found. Check paths.")
+
+    # index audio by base -> (path, size, iso_code)
+    audio_index: Dict[str, Tuple[str,int,Optional[str]]] = {}
+    for p in audio_files:
+        base = os.path.splitext(os.path.basename(p))[0]
+        try: sz = os.path.getsize(p)
+        except: sz = 0
+        code = extract_lang_code_from_audio_path(p)
+        audio_index[base] = (p, sz, code)
+
+    by_lang: Dict[str, List[Tuple[str,str,int]]] = {}
+    json_meta: Dict[str, Tuple[str,str]] = {}
+    for jf in json_files:
+        base = os.path.splitext(os.path.basename(jf))[0]
+        if base not in audio_index:
+            continue
+        lang = os.path.basename(os.path.dirname(jf))  # e.g., "Hindi"
+        ap, sz, _ = audio_index[base]
+        by_lang.setdefault(lang, []).append((base, ap, sz))
+        json_meta[base] = (lang, jf)
+
+    selected: List[Tuple[str,str,int]] = []
+    for lang, arr in by_lang.items():
+        take = arr[:min(NUM_FILES_PER_LANG, len(arr))]
+        selected.extend(take)
+
+    selected.sort(key=lambda x: x[2], reverse=True)  # largest first
+
+    jobs: List[FileJob] = []
+    for base, ap, sz in selected:
+        lang, jf = json_meta[base]
+        ref = read_reference(jf)
+        if not ref:
+            continue
+        _, _, code = audio_index[base]
+        jobs.append(FileJob(lang=lang, lang_code=code, base=base, ref=ref.lower(),
+                            audio_path=ap, size_bytes=sz))
+    return jobs, len(audio_files), len(json_files)
+
+# ---------------- VAD GPU discovery ----------------
+def _list_vad_devices() -> List[str]:
+    """
+    Returns list of device strings to use for VAD workers.
+    Uses VAD_GPU_IDS env if set; otherwise enumerates all CUDA devices.
+    Falls back to CPU if no CUDA.
+    """
+    if VAD_GPU_IDS_ENV:
+        ids = [s.strip() for s in VAD_GPU_IDS_ENV.split(",") if s.strip() != ""]
+        devs = [f"cuda:{i}" if i != "cpu" else "cpu" for i in ids]
+        return devs or (["cpu"])
+    if torch.cuda.is_available():
+        n = torch.cuda.device_count()
+        return [f"cuda:{i}" for i in range(n)] if n > 0 else ["cpu"]
+    return ["cpu"]
+
+# ---------------- Phase 1: Preprocess ALL with VAD (multi-GPU) ----------------
+def preprocess_to_disk_vad_multi_gpu(jobs: List[FileJob]) -> List[PreprocIndex]:
+    devices = _list_vad_devices()
+    print(f"VAD devices: {devices} | workers/GPU={VAD_WORKERS_PER_GPU}")
+    if not devices:
+        devices = ["cpu"]
+
+    _tls = threading.local()
+
+    def _list_wavs(out_dir: str) -> List[str]:
+        try:
+            files = [os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.lower().endswith(".wav")]
+            files.sort()
+            return files
+        except Exception:
+            return []
+
+    def _process_one(dev: str, job: FileJob) -> PreprocIndex:
+        out_dir = os.path.join(PREPROC_DIR, job.lang, job.base)
+        os.makedirs(out_dir, exist_ok=True)
+
+        # Fast-path: reuse cached chunks if they exist
+        cached = _list_wavs(out_dir)
+        if cached:
+            return PreprocIndex(job.lang, job.lang_code, job.base, job.ref, cached)
+
+        # Otherwise run VAD once
+        ch = getattr(_tls, "chunker", None)
+        ch_dev = getattr(_tls, "device", None)
+        if ch is None or ch_dev != dev:
+            _tls.chunker = Chunker(device=dev, vad_onset=VAD_ONSET, vad_offset=VAD_OFFSET)
+            _tls.device = dev
+            ch = _tls.chunker
+
+        ch.temp_dir = out_dir
+        chunk_paths: List[str] = []
+        try:
+            cs = VAD_CHUNK_SEC  # < 30s
+            with torch.inference_mode():
+                for (chunk_path, start_t, end_t) in ch.vad_chunks(
+                    job.audio_path, chunk_size=cs, clean_after=False
+                ):
+                    chunk_paths.append(chunk_path)
+        except Exception as e:
+            log.warning(f"[VAD fail @ {dev}] {job.base}: {e}")
+
+        chunk_paths.sort()
+        return PreprocIndex(job.lang, job.lang_code, job.base, job.ref, chunk_paths)
+
+    # ---- original parallel scheduling & collection ----
+    executors: Dict[str, ThreadPoolExecutor] = {
+        dev: ThreadPoolExecutor(max_workers=VAD_WORKERS_PER_GPU) for dev in devices
+    }
+
+    futures = []
+    for i, job in enumerate(jobs):
+        dev = devices[i % len(devices)]
+        futures.append(executors[dev].submit(_process_one, dev, job))
+
+    indices_all: List[PreprocIndex] = []
+    with tqdm(total=len(futures),
+              desc=f"1/2 Preprocess (VAD→16k→chunks<{30}s) [multi-GPU x{VAD_WORKERS_PER_GPU}]",
+              dynamic_ncols=True, file=sys.stdout, leave=True) as pbar:
+        for fu in as_completed(futures):
+            try:
+                idx = fu.result()
+                indices_all.append(idx)
+            except Exception as e:
+                log.warning(f"[VAD worker error] {e}")
+            finally:
+                pbar.update(1)
+
+    for ex in executors.values():
+        ex.shutdown(wait=True)
+
+    # Optional: manifest
+    try:
+        man = os.path.join(PREPROC_DIR, "manifest.jsonl")
+        with open(man, "w", encoding="utf-8") as f:
+            for idx in indices_all:
+                f.write(json.dumps({
+                    "lang": idx.lang, "lang_code": idx.lang_code,
+                    "base": idx.base, "ref": idx.ref, "chunks": idx.chunks
+                }) + "\n")
+        print(f"Preproc manifest: {man}")
+    except Exception:
+        pass
+
+    return indices_all
+
+
+# ---------------- Phase 2: Transcribe preprocessed chunks ----------------
+async def transcribe_from_preprocessed(
+    service: TranscriptionService,
+    model_size: str,
+    index: PreprocIndex,
+    chunk_sem: asyncio.Semaphore,
+) -> Tuple[PreprocIndex, bool, str, float, float, int]:
+    """
+    Returns:
+      index, ok, merged_text, sum_chunk_durations, sum_chunk_latencies, count_latencies
+    """
+    if not index.chunks:
+        return index, False, "", 0.0, 0.0, 0
+
+    async def _one(path: str):
+        try:
+            async with chunk_sem:
+                dur = await asyncio.to_thread(duration_sec, path)
+                b = await asyncio.to_thread(read_file_bytes, path)
+                if not b:
+                    return "", dur, 0.0
+
+                up = InMemoryUpload(b)
+                t0 = time.perf_counter()
+                r = await service.transcribe(
+                    up,
+                    model_size=model_size,
+                    language=index.lang_code,   # 'hi','ja','bn', ...
+                    process_audio=False,
+                    task="transcribe",          # ensure no translation
+                )
+                lat = time.perf_counter() - t0
+
+                if r and r.get("success"):
+                    return clean_text(r.get("text") or ""), dur, lat
+                return "", dur, lat
+        except Exception:
+            return "", 0.0, 0.0
+
+    tasks = [asyncio.create_task(_one(p)) for p in index.chunks]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    texts: List[str] = []
+    dur_sum, lat_sum, lat_cnt = 0.0, 0.0, 0
+    for res in results:
+        if isinstance(res, tuple) and len(res) == 3:
+            txt, dur, lat = res
+            dur_sum += float(dur)
+            if lat > 0:
+                lat_sum += float(lat)
+                lat_cnt += 1
+            if txt:
+                texts.append(txt)
+
+    if not texts:
+        return index, False, "", dur_sum, lat_sum, lat_cnt
+
+    return index, True, merge_transcripts(texts, overlap_words=10), dur_sum, lat_sum, lat_cnt
+
+# ---------------- Orchestrator ----------------
+async def evaluate_async(model_sizes = MODEL_SIZES):
+    # (0) Scan & match
+    jobs, total_audio_files, total_json_files = find_jobs()
+    print(f"Found audio files: {total_audio_files} | reference JSONs: {total_json_files}")
+    print(f"Selected for eval: {len(jobs)} files (NUM_FILES_PER_LANG={NUM_FILES_PER_LANG}, size-desc)")
+    if not jobs:
+        print("No usable jobs after matching basename & refs.")
         return
 
-    # Map JSONs by language and select subset
-    lang_json_map = {}
-    for jf in json_files:
-        ref_text, lang, _ = load_reference(jf)
-        if not ref_text:
-            continue
-        if not lang:
-            lang = os.path.basename(os.path.dirname(jf))
-        lang_json_map.setdefault(lang, []).append(jf)
-    selected_jsons = {lang: random.sample(files, min(NUM_FILES_PER_LANG, len(files)))
-                      for lang, files in lang_json_map.items()}
+    # (1) Preprocess ALL with VAD across all GPUs
+    indices = preprocess_to_disk_vad_multi_gpu(jobs)
 
-    # Evaluate each model
-    for model_size, base_url in VLLM_SERVERS.items():
-        print(f"\nEvaluating {model_size} ...")
-        client = OpenAI(api_key="EMPTY", base_url=base_url)
-        model_path = MODEL_PATHS[model_size]
+    # (2) Evaluate models ONE BY ONE
+    all_rows = []
 
-        lang_results = {}
-        all_jsons_for_model = [(lang, jf) for lang, jfs in selected_jsons.items() for jf in jfs]
+    for model_size in model_sizes:
+        print(f"\nTranscribing model: {model_size} (sequential; exclusive)", flush=True)
+        service = TranscriptionService()  # fresh instance per model
+        chunk_sem = asyncio.Semaphore(CHUNKS_INFLIGHT)
+        file_sem  = asyncio.Semaphore(FILES_INFLIGHT)
 
-        # Async tasks with progress
-        tasks = [process_file(client, model_path, jf, audio_files, lang) for lang, jf in all_jsons_for_model]
-        completed_results = await run_with_progress(tasks, batch_size=BATCH_SIZE, desc=f"{model_size} evaluation")
+        async def _one_index(idx: PreprocIndex):
+            async with file_sem:
+                try:
+                    return await transcribe_from_preprocessed(service, model_size, idx, chunk_sem)
+                except Exception as e:
+                    return idx, False, f"__ERR__:{e!r}", 0.0, 0.0, 0
 
-        for file_result, file_lang in completed_results:  # <-- unpack returned lang
-            if not file_result:
-                continue
-            ref_text, hyp_text_full, latency, total_audio_sec = file_result
-            lang_results.setdefault(file_lang, {"ground_truths": [], "predictions": [], "total_latency": 0.0, "total_audio_sec": 0.0})
-            lang_results[file_lang]["ground_truths"].append(ref_text)
-            lang_results[file_lang]["predictions"].append(hyp_text_full)
-            lang_results[file_lang]["total_latency"] += latency
-            lang_results[file_lang]["total_audio_sec"] += total_audio_sec
+        tasks = [asyncio.create_task(_one_index(idx)) for idx in indices]
 
-        # Compute metrics
-        for lang, data in lang_results.items():
-            wer = jiwer.wer(data["ground_truths"], data["predictions"]) * 100
-            cer = jiwer.cer(data["ground_truths"], data["predictions"]) * 100
-            avg_latency = data["total_latency"] / len(data["predictions"])
-            rtf = data["total_latency"] / data["total_audio_sec"] if data["total_audio_sec"] > 0 else 0
-            results.append([model_size, lang, round(wer, 2), round(cer, 2), round(rtf, 3), round(avg_latency, 3)])
+        lang_acc: Dict[str, Dict[str, List[str] or float or int]] = {}
+        failures = 0
 
-    # Convert results to numpy array
-    results_np = np.array(results, dtype=object)
+        with tqdm(total=len(indices),
+                  desc=f"{model_size} (transcribing VAD-preprocessed)",
+                  dynamic_ncols=True,
+                  leave=True,
+                  file=sys.stdout) as pbar:
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    idx, ok, hyp, dur_sum, lat_sum, lat_cnt = await fut
+                except Exception as e:
+                    failures += 1
+                    print(f"[{model_size}] task crashed: {e!r}", flush=True)
+                    pbar.update(1)
+                    continue
 
-    # Save to CSV
-    header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
-    np.savetxt(OUTPUT_CSV, results_np, delimiter=",", fmt="%s", header=",".join(header), comments="")
+                agg = lang_acc.setdefault(idx.lang, {
+                    "refs": [], "hyps": [],
+                    "dur": 0.0, "lat_sum": 0.0, "lat_cnt": 0
+                })
 
-    # Pretty print
-    print("\n=== Evaluation Results ===")
-    col_widths = [max(len(str(row[i])) for row in results_np) if results_np.size > 0 else len(h)
-                  for i, h in enumerate(header)]
-    col_widths = [max(col_widths[i], len(header[i])) for i in range(len(header))]
-    header_row = " | ".join([header[i].ljust(col_widths[i]) for i in range(len(header))])
-    print(header_row)
-    print("-" * len(header_row))
-    for row in results_np:
-        print(" | ".join([str(row[i]).ljust(col_widths[i]) for i in range(len(header))]))
+                # always accumulate timing (reflects real load even if some files fail)
+                agg["dur"] += float(dur_sum)
+                agg["lat_sum"] += float(lat_sum)
+                agg["lat_cnt"] += int(lat_cnt)
 
-    # Optional: WER/CER pivot tables for plotting
-    languages = np.unique(results_np[:, 1])
-    models = np.unique(results_np[:, 0])
-    wer_table = np.zeros((len(languages), len(models)))
-    cer_table = np.zeros((len(languages), len(models)))
-    for i, lang in enumerate(languages):
-        for j, model in enumerate(models):
-            mask = (results_np[:, 0] == model) & (results_np[:, 1] == lang)
-            if np.any(mask):
-                wer_table[i, j] = results_np[mask, 2].astype(float)
-                cer_table[i, j] = results_np[mask, 3].astype(float)
+                if ok:
+                    agg["refs"].append(idx.ref)
+                    agg["hyps"].append(hyp.lower())
+                else:
+                    failures += 1
+                    if isinstance(hyp, str) and hyp.startswith("__ERR__:"):
+                        print(f"[{model_size}] {idx.base} failed: {hyp[8:]}", flush=True)
 
-    # Plot WER
-    plt.figure(figsize=(10, 6))
-    for j, model in enumerate(models):
-        plt.bar(np.arange(len(languages)) + j * 0.2, wer_table[:, j], width=0.2, label=model)
-    plt.xticks(np.arange(len(languages)) + 0.2, languages, rotation=45)
-    plt.ylabel("WER (%)")
-    plt.title("WER Comparison by Model")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "wer_comparison.png"))
-    plt.close()
+                pbar.update(1)
 
-    # Plot CER
-    plt.figure(figsize=(10, 6))
-    for j, model in enumerate(models):
-        plt.bar(np.arange(len(languages)) + j * 0.2, cer_table[:, j], width=0.2, label=model)
-    plt.xticks(np.arange(len(languages)) + 0.2, languages, rotation=45)
-    plt.ylabel("CER (%)")
-    plt.title("CER Comparison by Model")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_DIR, "cer_comparison.png"))
-    plt.close()
+        ok_files = sum(len(v["refs"]) for v in lang_acc.values())
+        print(f"Evaluating finished... (model={model_size}, ok={ok_files}, fail={failures})", flush=True)
 
-# ---------------- Run async evaluation ----------------
+        # summarize per language
+        rows = []
+        for lang, d in lang_acc.items():
+            refs, hyps = d["refs"], d["hyps"]
+            dur = d["dur"]
+            lat_sum = d["lat_sum"]
+            lat_cnt = d["lat_cnt"]
+
+            if refs:
+                # WER: tokenization adjustment for no-space languages
+                if lang in NO_SPACE_LANGS:
+                    refs_c = [char_tokenize(t) for t in refs]
+                    hyps_c = [char_tokenize(t) for t in hyps]
+                    wer = jiwer.wer(refs_c, hyps_c) * 100.0
+                else:
+                    wer = jiwer.wer(refs, hyps) * 100.0
+                cer = jiwer.cer(refs, hyps) * 100.0
+            else:
+                wer = cer = float("nan")
+
+            rtf = (lat_sum / dur) if dur > 0 else float("nan")
+            avg_lat = (lat_sum / lat_cnt) if lat_cnt > 0 else float("nan")
+
+            rows.append([
+                model_size, lang,
+                round(wer, 2) if wer == wer else "-",    # NaN guard
+                round(cer, 2) if cer == cer else "-",
+                round(rtf, 3) if rtf == rtf else "-",
+                round(avg_lat, 3) if avg_lat == avg_lat else "-",
+            ])
+        all_rows.extend(rows)
+
+        if rows:
+            model_csv = os.path.join(OUTPUT_DIR, f"evaluation_results_{model_size}.csv")
+            header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
+            widths = [max(len(str(x)) for x in [h] + [r[i] for r in rows]) for i, h in enumerate(header)]
+            print("\nResults", flush=True)
+            print(" | ".join(h.ljust(widths[i]) for i, h in enumerate(header)), flush=True)
+            print("-" * (sum(widths) + 3 * (len(header) - 1)), flush=True)
+            for r in rows:
+                print(" | ".join(str(r[i]).ljust(widths[i]) for i in range(len(header))), flush=True)
+            
+            results_np = np.array(rows, dtype=object)
+            np.savetxt(model_csv, results_np, delimiter=",", fmt="%s",
+                       header=",".join(header), comments="")
+            print(f"\nSaved: {model_csv}", flush=True)
+        else:
+            print(f"[{model_size}] No successful files for this model.", flush=True)
+
+    # save CSV
+    if all_rows:
+        results_np = np.array(all_rows, dtype=object)
+        header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
+        np.savetxt(OUTPUT_CSV, results_np, delimiter=",", fmt="%s", header=",".join(header), comments="")
+        print(f"\nSaved: {OUTPUT_CSV}", flush=True)
+
+# Standalone
 if __name__ == "__main__":
-    asyncio.run(evaluate_async())
+    try:
+        asyncio.run(evaluate_async())
+    except KeyboardInterrupt:
+        sys.exit(130)

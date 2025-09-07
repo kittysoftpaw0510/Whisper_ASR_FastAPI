@@ -20,6 +20,7 @@ This is FastAPI server for Whisper model with vLLM.
 │   │   └── schemas
 │   │       └── schemas.py
 │   ├── main.py
+│   ├── evaluate.py
 │   ├── routers
 │   │   ├── auth.py
 │   │   └── transcribe.py
@@ -32,6 +33,9 @@ This is FastAPI server for Whisper model with vLLM.
 │       │   └── database_init.py
 │       └── model
 │           └── model_download.py
+│   └── training
+│       └── retrain.py
+│       └── evaluation.py
 ├── Dockerfile
 ├── docker-compose.yml
 ├── README.md
@@ -74,29 +78,59 @@ apt install -y mysql-server
 # Start MySQL in the background
 # mysqld_safe &
 sudo service mysql start
+
+# config
+mysql -u root <<MYSQL_SCRIPT
+ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'password123';
+FLUSH PRIVILEGES;
+CREATE DATABASE IF NOT EXISTS speechmatic_api;
+MYSQL_SCRIPT
 ```
 
 2. Clone the repository
 ```bash
 git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+cd api.shobdo.ai
 ```
 
-3. Install dependencies
+3. Download Whisper models
+```bash
+python -m app.utils.model.model_download
+```
+
+4. Install dependencies
 ```bash
 pip install -r requirements.txt
 pip install -r requirements-gpu.txt
 ```
 
-4. Configure .env
+5. Configure .env
 Set secret key for JWT and mysql url with username and password.
 ```bash
 mv .env.example .env
 nano .env
 ```
 
-5. Run the server
+6. Open Port
 ```bash
-uuvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
+sudo ufw allow 3751
+sudo ufw status
+```
+
+6. Run the server
+```bash
+nohup env CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium --port 8001 --tensor-parallel-size 1 > vllm_medium.log 2>&1 &
+nohup env CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2 --port 8002 --tensor-parallel-size 1 > vllm_large_v2.log 2>&1 &
+
+
+uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
+# nohup uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1 > uvicorn.log 2>&1 &
+```
+
+7. Evaluate
+```bash
+nohup python -m app.evaluate >> evaluate.log 2>&1 &
+tail -f evaluate.log
 ```
 
 ### 🚀Deployment with Docker

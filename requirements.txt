@@ -1,19 +1,23 @@
 fastapi==0.116.1
 uvicorn[standard]==0.35.0
+
 torch==2.7.1
 transformers==4.55.4
+
 resampy==0.4.3
-soundfile==0.13.1
 pydantic==2.11.7
 SQLAlchemy==2.0.43
 PyMySQL==1.1.2
-stripe==6.0.0  # or your version if already installed
+stripe==6.0.0
 python-dotenv==1.1.1
 python-jose==3.5.0
 slowapi==0.1.9
 passlib==1.7.4
 python-multipart==0.0.20
-pydub
 jiwer
 python-dotenv
 cryptography
+gsutil
+openai
+matplotlib
+pedalboard

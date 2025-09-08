@@ -1,23 +1,48 @@
+# FastAPI and server
 fastapi==0.116.1
 uvicorn[standard]==0.35.0
 
+# Machine Learning
 torch==2.7.1
 transformers==4.55.4
 
+# Audio processing
 resampy==0.4.3
+pedalboard
+
+# Data validation and ORM
 pydantic==2.11.7
 SQLAlchemy==2.0.43
 PyMySQL==1.1.2
-stripe==6.0.0
-python-dotenv==1.1.1
+
+# Authentication and security
 python-jose==3.5.0
-slowapi==0.1.9
 passlib==1.7.4
-python-multipart==0.0.20
-jiwer
-python-dotenv
 cryptography
+
+# Payment processing
+stripe==6.0.0
+
+# Rate limiting
+slowapi==0.1.9
+
+# File handling
+python-multipart==0.0.20
+
+# Environment and configuration
+python-dotenv==1.1.1
+
+# HTTP client
+httpx
+
+# Evaluation and metrics
+jiwer
+
+# Cloud storage
 gsutil
+
+# AI services
 openai
+
+# Visualization
 matplotlib
-pedalboard

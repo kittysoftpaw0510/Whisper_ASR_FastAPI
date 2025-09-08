@@ -4,7 +4,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import Session
 
 from app.utils.database.database_base import Base
-from app.utils.security.security import pwd_context
+from app.utils.security import pwd_context
 from app.database.models import models
 
 from dotenv import load_dotenv

@@ -2,7 +2,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List
 from dotenv import load_dotenv
-from pydantic import BaseSettings, Field
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 load_dotenv()
 
@@ -39,6 +40,10 @@ VLLM_CONFIG: Dict[str, VLLMModelConfig] = {
 }
 
 class Settings(BaseSettings):
+    # Directories
+    PERSISTENT_DIR: str = Field('tmp', env='PERSISTENT_DIR')
+    MODEL_DIR: str = Field('', env='MODEL_DIR')
+    
     # Authentication & Security
     SECRET_KEY: str = Field(..., env='SECRET_KEY')
     ALGORITHM: str = Field('HS256', env='ALGORITHM')
@@ -74,8 +79,15 @@ class Settings(BaseSettings):
     CONTACT_NAME: str = Field('Faria Azim', env='CONTACT_NAME')
     CONTACT_EMAIL: str = Field('faria.azim@speechmatic.ai', env='CONTACT_EMAIL')
 
-    class Config:
-        case_sensitive = True
-        env_file = '.env'
+    model_config = SettingsConfigDict(
+        case_sensitive=True, 
+        env_file=".env",
+        extra='ignore'  # This allows extra env vars without validation errors
+    )
+    
+    def __post_init__(self):
+        """Set MODEL_DIR default after initialization if not provided"""
+        if not self.MODEL_DIR:
+            self.MODEL_DIR = f"{self.PERSISTENT_DIR}/models"
 
 settings = Settings()

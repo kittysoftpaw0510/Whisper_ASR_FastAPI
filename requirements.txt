@@ -12,6 +12,7 @@ pedalboard
 
 # Data validation and ORM
 pydantic==2.11.7
+pydantic-settings==2.8.0
 SQLAlchemy==2.0.43
 PyMySQL==1.1.2
 

@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.middleware import setup_all_middleware
 from app.core.dependencies import get_current_user
 from app.routers import auth, transcribe, stripe, billing
+from app.utils.database.database_init import init_db
 
 # Create FastAPI application instance
 app = FastAPI(
@@ -26,6 +27,15 @@ app = FastAPI(
 
 # Setup all middleware
 limiter: Limiter = setup_all_middleware(app)
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize database on startup."""
+    print("🚀 Starting FastAPI application...")
+    print("🗄️ Initializing database...")
+    init_db()
+    print("✅ Database initialization completed")
 
 
 @app.get("/", tags=["health"])

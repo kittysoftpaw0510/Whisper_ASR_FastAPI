@@ -47,7 +47,11 @@ def create_tables():
 def insert_default_user(db: Session):
     if not db.query(models.User).first():
         hashed_password = pwd_context.hash("testpassword")
-        default_user = models.User(username='testuser', hashed_password=hashed_password)
+        default_user = models.User(
+            username='testuser', 
+            hashed_password=hashed_password,
+            email='testuser@example.com'  # Add required email field
+        )
         db.add(default_user)
         db.commit()
         db.refresh(default_user)

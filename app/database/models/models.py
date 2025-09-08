@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Float, Boolean, Text, ForeignKey, Enum
+from sqlalchemy import Column, Integer, String, DateTime, Float, Boolean, Text, ForeignKey, Enum, JSON
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from datetime import datetime
@@ -68,17 +68,15 @@ class UsageRecord(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
-
+    
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    transaction_type = Column(Enum(TransactionType), nullable=False)
-    amount = Column(Float, nullable=False)  # Credits amount
-    cost_usd = Column(Float, nullable=True)  # USD cost for purchases
-    stripe_payment_intent_id = Column(String(255), nullable=True)
-    stripe_invoice_id = Column(String(255), nullable=True)
-    description = Column(Text, nullable=True)
-    metadata = Column(Text, nullable=True)  # JSON string for additional data
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    # Relationships
+    amount = Column(Float, nullable=False)
+    currency = Column(String(3), default="usd")
+    status = Column(String(20), nullable=False)
+    stripe_payment_intent_id = Column(String(255), unique=True)
+    transaction_metadata = Column(JSON)  # Renamed from 'metadata'
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
     user = relationship("User", back_populates="transactions")

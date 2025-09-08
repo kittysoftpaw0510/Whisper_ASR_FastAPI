@@ -73,5 +73,6 @@ def init_db():
     finally:
         db.close()
 
-init_db()
+if __name__ == "main":
+    init_db()
 

@@ -22,10 +22,10 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    username = Column(String(255), unique=True, index=True)
-    hashed_password = Column(String(255))
-    email = Column(String(255), unique=True, index=True, nullable=True)
-    stripe_customer_id = Column(String(255), unique=True, nullable=True)
+    username = Column(String(50), unique=True, index=True, nullable=False)
+    hashed_password = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=True)
+    stripe_customer_id = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -68,15 +68,17 @@ class UsageRecord(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
-    
+
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    transaction_type = Column(Enum(TransactionType), nullable=False)
     amount = Column(Float, nullable=False)
-    currency = Column(String(3), default="usd")
-    status = Column(String(20), nullable=False)
-    stripe_payment_intent_id = Column(String(255), unique=True)
-    transaction_metadata = Column(JSON)  # Renamed from 'metadata'
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    
+    cost_usd = Column(Float, nullable=True)
+    stripe_payment_intent_id = Column(String(255), nullable=True)
+    stripe_invoice_id = Column(String(255), nullable=True)
+    description = Column(String(500), nullable=True)
+    transaction_metadata = Column(JSON, nullable=True)  # Renamed from 'metadata'
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    # Relationships
     user = relationship("User", back_populates="transactions")

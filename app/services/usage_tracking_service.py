@@ -157,7 +157,7 @@ class UsageTrackingService:
             transaction_type=TransactionType.USAGE_DEDUCTION,
             amount=-cost,  # Negative for deduction
             description=f"Transcription using {model_size} model ({duration_minutes:.2f} minutes)",
-            metadata=json.dumps({
+            transaction_metadata=json.dumps({  # Changed from 'metadata'
                 "model_size": model_size,
                 "duration_minutes": duration_minutes,
                 "file_name": file_name
@@ -270,3 +270,4 @@ class UsageTrackingService:
             current_month_minutes=current_month_usage.month_minutes or 0.0,
             current_month_cost=current_month_usage.month_cost or 0.0
         )
+

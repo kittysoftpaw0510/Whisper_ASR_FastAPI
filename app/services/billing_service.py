@@ -178,7 +178,7 @@ class BillingService:
         )
         
         if metadata:
-            transaction.metadata = json.dumps(metadata)
+            transaction.transaction_metadata = json.dumps(metadata)
             db.commit()
         
         self.logger.info(

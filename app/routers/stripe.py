@@ -176,7 +176,7 @@ async def handle_payment_intent_succeeded(payment_intent: Dict[str, Any]) -> Non
                     user_id=int(userid),
                     amount_usd=amount_usd,
                     stripe_payment_intent_id=payment_intent["id"],
-                    metadata=metadata
+                    metadata={metadata}
                 )
                 logger.info(f"Processed payment intent for user {userid}: ${amount_usd:.2f}")
             finally:

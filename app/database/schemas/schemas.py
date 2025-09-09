@@ -1,7 +1,8 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 from typing import Union, Optional, List
 from datetime import datetime
 from enum import Enum
+import json
 
 
 class TransactionType(str, Enum):
@@ -47,7 +48,7 @@ class User(BaseModel):
     updated_at: datetime
 
     class Config:
-        orm_mode = True
+        from_attributes = True
 
 
 # Credit Balance schemas
@@ -63,7 +64,7 @@ class CreditBalance(BaseModel):
     last_updated: datetime
 
     class Config:
-        orm_mode = True
+        from_attributes = True
 
 
 # Usage Record schemas
@@ -82,7 +83,7 @@ class UsageRecord(BaseModel):
     id: int
     user_id: int
     usage_type: UsageType
-    amount: float
+    amount: float  # Minutes of audio transcribed
     cost: float
     model_size: Optional[str] = None
     file_name: Optional[str] = None
@@ -91,7 +92,7 @@ class UsageRecord(BaseModel):
     created_at: datetime
 
     class Config:
-        orm_mode = True
+        from_attributes = True
 
 
 # Transaction schemas
@@ -103,7 +104,7 @@ class TransactionCreate(BaseModel):
     stripe_payment_intent_id: Optional[str] = None
     stripe_invoice_id: Optional[str] = None
     description: Optional[str] = None
-    metadata: Optional[str] = None
+    transaction_metadata: Optional[str] = None
 
 
 class Transaction(BaseModel):
@@ -115,11 +116,25 @@ class Transaction(BaseModel):
     stripe_payment_intent_id: Optional[str] = None
     stripe_invoice_id: Optional[str] = None
     description: Optional[str] = None
-    metadata: Optional[str] = None
+    transaction_metadata: Optional[dict] = None
     created_at: datetime
 
     class Config:
-        orm_mode = True
+        from_attributes = True
+
+    @field_validator('transaction_metadata', mode='before')
+    @classmethod
+    def parse_transaction_metadata(cls, v):
+        """Parse JSON string to dict if needed."""
+        if v is None:
+            return v
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except (json.JSONDecodeError, ValueError):
+                # If it's not valid JSON, return None or the original string
+                return None
+        return v
 
 
 # Usage and billing summary schemas
@@ -130,9 +145,20 @@ class UsageSummary(BaseModel):
     current_month_minutes: float
     current_month_cost: float
 
+    class Config:
+        from_attributes = True
 
-class UserWithBalance(User):
-    credit_balance: Optional[CreditBalance] = None
+
+class UserWithBalance(BaseModel):
+    id: int
+    username: str
+    email: Optional[str] = None
+    credit_balance: float
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
 
 
 class BillingHistory(BaseModel):
@@ -141,3 +167,6 @@ class BillingHistory(BaseModel):
     total_spent: float
     total_credits_purchased: float
     total_usage_cost: float
+
+    class Config:
+        from_attributes = True

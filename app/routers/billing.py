@@ -86,6 +86,7 @@ async def get_usage_records(
         Dictionary containing usage records and pagination info
     """
     from app.database.models.models import UsageRecord
+    from app.database.schemas.schemas import UsageRecord as UsageRecordSchema
     from sqlalchemy import desc
     
     # Get total count
@@ -96,8 +97,11 @@ async def get_usage_records(
         UsageRecord.user_id == current_user.id
     ).order_by(desc(UsageRecord.created_at)).offset(offset).limit(limit).all()
     
+    # Convert to Pydantic schemas
+    record_schemas = [UsageRecordSchema.from_orm(r) for r in records]
+    
     return {
-        "records": records,
+        "records": record_schemas,
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -147,6 +151,7 @@ async def get_transactions(
         Dictionary containing transactions and pagination info
     """
     from app.database.models.models import Transaction
+    from app.database.schemas.schemas import Transaction as TransactionSchema
     from sqlalchemy import desc
     
     # Get total count
@@ -157,8 +162,11 @@ async def get_transactions(
         Transaction.user_id == current_user.id
     ).order_by(desc(Transaction.created_at)).offset(offset).limit(limit).all()
     
+    # Convert to Pydantic schemas
+    transaction_schemas = [TransactionSchema.from_orm(t) for t in transactions]
+    
     return {
-        "transactions": transactions,
+        "transactions": transaction_schemas,
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -241,3 +249,5 @@ async def estimate_transcription_cost(
         "estimated_cost_usd": billing_service.calculate_usd_from_credits(estimated_cost),
         "rate_per_minute": usage_service.PRICING[model_size]
     }
+
+

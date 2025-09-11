@@ -53,7 +53,7 @@ Maybe you can install xampp or other mysql server for local development
 
 2. Clone the repository
 ```bash
-git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
 ```
 
 3. Install dependencies
@@ -89,7 +89,7 @@ MYSQL_SCRIPT
 
 2. Clone the repository
 ```bash
-git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
 cd api.shobdo.ai
 ```
 
@@ -136,7 +136,7 @@ tail -f evaluate.log
 ### 🚀Deployment with Docker
 1. Clone the repository
 ```bash
-git clone https://gitlab.com/speechmatic.ai/api.shobdo.ai.git
+git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
 cd api.shobdo.ai
 ```
 

@@ -1,5 +1,6 @@
 import os
 import requests
+from app.utils.gcs import GCSHelper
 
 from dotenv import load_dotenv
 
@@ -8,39 +9,55 @@ load_dotenv()
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 DATASET_DIR = os.path.join(PERSISTENT_DIR, "dataset")
 
-DATASET_TRAINING_DIR = os.path.join(DATASET_DIR, "training")
-DATASET_EVALUATION_DIR = os.path.join(DATASET_DIR, "evaluation")
+GCS_DATASET_DIR_URL = "upwork-temporary-access/dataset"
 
-BASE_URL_TEMPLATE = "https://huggingface.co/openai/whisper-{model}/resolve/main"
+GCS_CREDENTIAL_PATH = "path/to/credential.json"
 
-def download_file(url, save_path):
-    # if os.path.exists(save_path):
-    #     print(f"✔ Already exists: {save_path}")
-    #     return
-    # print(f"⬇ Downloading {url} → {save_path}")
-    # try:
-    #     response = requests.get(url, stream=True)
-    #     response.raise_for_status()
-    #     with open(save_path, "wb") as f:
-    #         for chunk in response.iter_content(chunk_size=8192):
-    #             f.write(chunk)
-    #     print(f"✔ Saved: {save_path}")
-    # except Exception as e:
-    #     print(f"❌ Failed to download {url}: {e}")
-    pass
+gcs = GCSHelper(GCS_CREDENTIAL_PATH)
 
-def ensure_download_dataset(dataset_type="train"):
-    # os.makedirs(MODEL_DIR, exist_ok=True)
-    # for model_name in models:
-    #     target_dir = os.path.join(MODEL_DIR, f"whisper-{model_name}")
-    #     os.makedirs(target_dir, exist_ok=True)
-    #     base_url = BASE_URL_TEMPLATE.format(model=model_name)
-    #     for fname in FILES:
-    #         url = f"{base_url}/{fname}"
-    #         save_path = os.path.join(target_dir, fname)
-    #         download_file(url, save_path)
-    #     print(f"✅ {model_name} fully downloaded into {target_dir}")
-    pass
+def dataset_exists():
+    """Check if dataset already exists locally"""
+    target_dir = os.path.join(DATASET_DIR, "dataset")
+    if not os.path.exists(target_dir):
+        return False
+    
+    # Check if directory has files (basic validation)
+    files = os.listdir(target_dir)
+    return len(files) > 0
+
+def ensure_download_dataset():
+    """Download dataset only if it doesn't exist locally"""
+    if dataset_exists():
+        print("✅ Dataset already exists, skipping download")
+        return
+        
+    print("📥 Downloading dataset from GCS...")
+    os.makedirs(DATASET_DIR, exist_ok=True)
+    target_dir = os.path.join(DATASET_DIR, "dataset")
+    os.makedirs(target_dir, exist_ok=True)
+    
+    try:
+        gcs.download_dir(GCS_DATASET_DIR_URL, target_dir)
+        print(f"✅ Dataset is fully downloaded into {target_dir}")
+    except Exception as e:
+        print(f"❌ Failed to download dataset: {e}")
+        # Clean up partial download
+        if os.path.exists(target_dir):
+            import shutil
+            shutil.rmtree(target_dir, ignore_errors=True)
+
+def upload_dataset():
+    """Upload local dataset to GCS"""
+    local_dir = os.path.join(DATASET_DIR, "dataset")
+    if not os.path.exists(local_dir):
+        print(f"❌ Local dataset directory not found: {local_dir}")
+        return
+        
+    try:
+        gcs.upload_dir(local_dir, GCS_DATASET_DIR_URL)
+        print(f"✅ Dataset uploaded to {GCS_DATASET_DIR_URL}")
+    except Exception as e:
+        print(f"❌ Failed to upload dataset: {e}")
 
 if __name__ == "__main__":
-    ensure_download_dataset(dataset_type="evaluation")
+    ensure_download_dataset()

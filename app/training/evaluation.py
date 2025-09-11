@@ -37,7 +37,7 @@ logging.getLogger("TranscriptionService").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ---------------- Config ----------------
-PERSISTENT_DIR     = os.getenv("PERSISTENT_DIR", "tmp")
+PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 DATASET_AUDIO_DIR  = os.path.join(PERSISTENT_DIR, "dataset/evaluation/audio")
 DATASET_TRANS_DIR  = os.path.join(PERSISTENT_DIR, "dataset/evaluation/transcription")
 
@@ -47,10 +47,9 @@ os.makedirs(PREPROC_DIR, exist_ok=True)
 
 OUTPUT_DIR         = os.path.join(PERSISTENT_DIR, "evaluation_results")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
-OUTPUT_CSV         = os.path.join(OUTPUT_DIR, "evaluation_results_summary.csv")
 
 # Evaluate models sequentially (one-by-one)
-MODEL_SIZES        = os.getenv("MODEL_SIZES", "medium,large-v2").split(",")
+EVALUATION_MODEL_SIZES        = os.getenv("EVALUATION_MODEL_SIZES", "medium,large-v2").split(",")
 NUM_FILES_PER_LANG = int(os.getenv("NUM_FILES_PER_LANG", "999_999"))
 
 # Transcription concurrency (network side)
@@ -408,7 +407,7 @@ async def transcribe_from_preprocessed(
     return index, True, merge_transcripts(texts, overlap_words=10), dur_sum, lat_sum, lat_cnt
 
 # ---------------- Orchestrator ----------------
-async def evaluate_async(model_sizes = MODEL_SIZES):
+async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
     # (0) Scan & match
     jobs, total_audio_files, total_json_files = find_jobs()
     print(f"Found audio files: {total_audio_files} | reference JSONs: {total_json_files}")
@@ -520,6 +519,7 @@ async def evaluate_async(model_sizes = MODEL_SIZES):
             for r in rows:
                 print(" | ".join(str(r[i]).ljust(widths[i]) for i in range(len(header))), flush=True)
             
+            # save CSV
             results_np = np.array(rows, dtype=object)
             np.savetxt(model_csv, results_np, delimiter=",", fmt="%s",
                        header=",".join(header), comments="")
@@ -527,12 +527,6 @@ async def evaluate_async(model_sizes = MODEL_SIZES):
         else:
             print(f"[{model_size}] No successful files for this model.", flush=True)
 
-    # save CSV
-    if all_rows:
-        results_np = np.array(all_rows, dtype=object)
-        header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
-        np.savetxt(OUTPUT_CSV, results_np, delimiter=",", fmt="%s", header=",".join(header), comments="")
-        print(f"\nSaved: {OUTPUT_CSV}", flush=True)
 
 # Standalone
 if __name__ == "__main__":

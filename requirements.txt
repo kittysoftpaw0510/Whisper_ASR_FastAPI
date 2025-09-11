@@ -47,3 +47,6 @@ openai
 
 # Visualization
 matplotlib
+
+# For GCS access
+gcsfs

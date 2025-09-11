@@ -1,4 +1,5 @@
 import asyncio
+
 import aiohttp
 
 # -------------------------
@@ -53,6 +54,7 @@ AUDIO_FILES = [
 ]  # Add as many as you like
 MODEL_SIZE = "large-v2"
 
+
 # -------------------------
 # 1️⃣ Get auth token
 # -------------------------
@@ -68,6 +70,7 @@ async def get_token():
             print("Token:", data["access_token"])
             return data["access_token"]
 
+
 # -------------------------
 # 2️⃣ Send single transcription request
 # -------------------------
@@ -82,7 +85,8 @@ async def transcribe_file(session, file_path, token):
             result = await resp.json()
             print(f"Transcribed: [{file_path}] {result}")
             return result
-        
+
+
 # -------------------------
 # 3️⃣ Get FastAPI transcribe service status
 # -------------------------
@@ -97,6 +101,7 @@ async def get_status(session, token):
         print(f"Error: {e}")
         return None
 
+
 # -------------------------
 # 🚀 Main function
 # -------------------------
@@ -107,6 +112,7 @@ async def main():
         results = await asyncio.gather(*tasks)
         print("[INFO]: All requests completed.")
         await get_status(session, token)
+
 
 # -------------------------
 # Run demo

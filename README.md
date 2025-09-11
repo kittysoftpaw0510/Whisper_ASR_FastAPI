@@ -12,7 +12,8 @@ This is FastAPI server for Whisper model with vLLM.
 
 ## Project Structure
 .
-├── app
+├── src
+│   └── api_shobdo_ai
 │   ├── __init__.py
 │   ├── database
 │   │   ├── models
@@ -57,8 +58,42 @@ git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
 ```
 
 3. Install dependencies
+
+First, install `uv` for faster Python package installation:
 ```bash
-pip install -r requirements.txt
+pip install uv
+```
+
+Then install the package:
+```bash
+# For development installation with all tools
+make install
+
+# For GPU support (deployment)
+make install-gpu
+```
+
+Development Commands:
+```bash
+# Format code
+make format
+
+# Run linting
+make lint
+
+# Run tests
+make test
+
+# Run all checks (format, lint, test)
+make all
+
+# Clean up build artifacts
+make clean
+```
+
+Optional: Set up pre-commit hooks for automatic formatting on commit:
+```bash
+pre-commit install
 ```
 
 3. Run the server
@@ -94,9 +129,45 @@ cd api.shobdo.ai
 ```
 
 3. Download Whisper models
+
+There are two ways to download the models:
+
+#### Option 1: Download from GCS (Google Cloud Storage)
 ```bash
+# Download models using default settings
+python -m app.utils.model.model_download
+
+# Or specify custom GCS settings
+python -m app.utils.model.model_download \
+  --gcs-url "your-bucket/models/whisper-{model}" \
+  --gcs-cred "path/to/your/credentials.json" \
+  --models medium large-v2
+
+# Environment variables can also be used:
+export GCS_MODEL_DIR_URL="your-bucket/models/whisper-{model}"
+export GCS_CREDENTIAL_PATH="path/to/your/credentials.json"
 python -m app.utils.model.model_download
 ```
+
+#### Option 2: Download directly from Hugging Face (No credentials needed)
+```bash
+# Download models from Hugging Face
+python -m app.utils.model.model_download_huggingface
+
+# This will download:
+# - whisper-medium
+# - whisper-large-v2
+# into the tmp/models directory
+
+# The script will automatically:
+# - Create necessary directories
+# - Skip already downloaded files
+# - Download all required model files (weights, config, tokenizer, etc.)
+```
+
+Both methods will place the models in the correct location for vLLM to use them. Choose the method that works best for your setup:
+- Use GCS method if you have custom-trained models or organization-specific versions
+- Use Hugging Face method if you want the original OpenAI Whisper models or don't have GCS credentials
 
 4. Install dependencies
 ```bash

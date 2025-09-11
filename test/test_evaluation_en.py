@@ -1,14 +1,17 @@
-import re
-import jiwer
 import json
+import re
+
+import jiwer
+
 
 def clean_text(text):
-    text = re.sub(r"<\|.*?\|>", "", text)   # remove special <|tags|>
-    text = re.sub(r"<.*?>", "", text)       # remove xml-like tags
+    text = re.sub(r"<\|.*?\|>", "", text)  # remove special <|tags|>
+    text = re.sub(r"<.*?>", "", text)  # remove xml-like tags
     return " ".join(text.split())
 
+
 # Example: your JSON reference
-json_str = '''
+json_str = """
 {
     "AudioFileName": "001onvpmtvv6QUINrdbd4E-start-100-end-1305-chunk",
     "AudioChunk": {
@@ -282,14 +285,18 @@ json_str = '''
         }
     ]
 }
-'''
+"""
 data = json.loads(json_str)
 
 # Ground truth (reference)
-ref_text = clean_text(" ".join(seg["Text"] for seg in data["AudioChunk"]["Segments"])).lower()
+ref_text = clean_text(
+    " ".join(seg["Text"] for seg in data["AudioChunk"]["Segments"])
+).lower()
 
 # Hypothesis (model output) — put your transcription result here
-hyp_text = clean_text("Hello and welcome to Blue Jays Today where we always have something to say about the Blue Jays. I'm your host Nicholas Playlog. And I'm your host Adam Petal and today we're gonna be breaking down the top five shortstop in the MLB coming into 2021 season. It's a really tough one\nIt's a really tough one actually. We had to debate this quite a bit this morning. This was a freaking nail-biter, guys. This race, I'm sure that all the short stops out there are waiting with bated breath for this podcast to come out. And this race was tight. So for anyone that is mentioned, I just want to let you know\nI just want to let you know you are elite. Yeah. And and yeah, but not by much by a hair than the other guys. Just say not elite. No, no, they're elite, but not by much than the other guys who did make the list. Agreed. Agreed. This is all very, very tight. And we were actually talking about it and we'll get into it.\nWe'll get into it further, but I mean like some of the guys who aren't even on the top five would be like the best players on our team. Yeah, seriously. But before we get into that, please make sure to like, subscribe, comment down below, hit the notification button. You know the drill. And of course, Patreon, $3 a month. We will say any\nwill\n\"Mmm-mmm, sorry, not good enough.\" No, no. You want to start us off with an honorable mention? Yeah, yeah, definitely. So we ended up having like a top seven. So the two guys who unfortunately didn't make the cut were Tim Anderson from the Chicago White Sox and, this one's gonna hurt. This one hurts.\nExander Bogart from the Boston Red Sox. Man, I so badly want").lower()
+hyp_text = clean_text(
+    "Hello and welcome to Blue Jays Today where we always have something to say about the Blue Jays. I'm your host Nicholas Playlog. And I'm your host Adam Petal and today we're gonna be breaking down the top five shortstop in the MLB coming into 2021 season. It's a really tough one\nIt's a really tough one actually. We had to debate this quite a bit this morning. This was a freaking nail-biter, guys. This race, I'm sure that all the short stops out there are waiting with bated breath for this podcast to come out. And this race was tight. So for anyone that is mentioned, I just want to let you know\nI just want to let you know you are elite. Yeah. And and yeah, but not by much by a hair than the other guys. Just say not elite. No, no, they're elite, but not by much than the other guys who did make the list. Agreed. Agreed. This is all very, very tight. And we were actually talking about it and we'll get into it.\nWe'll get into it further, but I mean like some of the guys who aren't even on the top five would be like the best players on our team. Yeah, seriously. But before we get into that, please make sure to like, subscribe, comment down below, hit the notification button. You know the drill. And of course, Patreon, $3 a month. We will say any\nwill\n\"Mmm-mmm, sorry, not good enough.\" No, no. You want to start us off with an honorable mention? Yeah, yeah, definitely. So we ended up having like a top seven. So the two guys who unfortunately didn't make the cut were Tim Anderson from the Chicago White Sox and, this one's gonna hurt. This one hurts.\nExander Bogart from the Boston Red Sox. Man, I so badly want"
+).lower()
 
 # Calculate WER and CER
 wer = jiwer.wer([ref_text], [hyp_text]) * 100

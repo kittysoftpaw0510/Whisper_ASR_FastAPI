@@ -1,5 +1,6 @@
 import os
 import requests
+from app.utils.gcs import GCSHelper
 
 from dotenv import load_dotenv
 
@@ -8,44 +9,51 @@ load_dotenv()
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 MODEL_DIR = os.path.join(PERSISTENT_DIR, "models")
 
-BASE_URL_TEMPLATE = "https://huggingface.co/openai/whisper-{model}/resolve/main"
+GCS_MODEL_DIR_URL = "upwork-temporary-access/models/whisper-{model}"
 
-FILES = [
-    "pytorch_model.bin",
-    "config.json",
-    "tokenizer.json",
-    "preprocessor_config.json",
-    "vocab.json",
-    "merges.txt",
-    "generation_config.json",
-]
+GCS_CREDENTIAL_PATH = "path/to/credential.json"
 
-def download_file(url, save_path):
-    if os.path.exists(save_path):
-        print(f"✔ Already exists: {save_path}")
-        return
-    print(f"⬇ Downloading {url} → {save_path}")
-    try:
-        response = requests.get(url, stream=True)
-        response.raise_for_status()
-        with open(save_path, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
-        print(f"✔ Saved: {save_path}")
-    except Exception as e:
-        print(f"❌ Failed to download {url}: {e}")
+gcs = GCSHelper(GCS_CREDENTIAL_PATH)
+
+def model_exists(model_name):
+    """Check if model already exists locally"""
+    target_dir = os.path.join(MODEL_DIR, f"whisper-{model_name}")
+    if not os.path.exists(target_dir):
+        return False
+    
+    # Check if directory has files (basic validation)
+    files = os.listdir(target_dir)
+    return len(files) > 0
 
 def ensure_download_models(models=[]):
+    """Download models only if they don't exist locally"""
     os.makedirs(MODEL_DIR, exist_ok=True)
     for model_name in models:
+        if model_exists(model_name):
+            print(f"✅ {model_name} already exists, skipping download")
+            continue
+            
+        print(f"📥 Downloading {model_name} from GCS...")
         target_dir = os.path.join(MODEL_DIR, f"whisper-{model_name}")
         os.makedirs(target_dir, exist_ok=True)
-        base_url = BASE_URL_TEMPLATE.format(model=model_name)
-        for fname in FILES:
-            url = f"{base_url}/{fname}"
-            save_path = os.path.join(target_dir, fname)
-            download_file(url, save_path)
-        print(f"✅ {model_name} fully downloaded into {target_dir}")
+        base_url = GCS_MODEL_DIR_URL.format(model=model_name)
+        
+        try:
+            gcs.download_dir(base_url, target_dir)
+            print(f"✅ {model_name} fully downloaded into {target_dir}")
+        except Exception as e:
+            print(f"❌ Failed to download {model_name}: {e}")
+            # Clean up partial download
+            if os.path.exists(target_dir):
+                import shutil
+                shutil.rmtree(target_dir, ignore_errors=True)
+
+def upload_models(models=[]):
+    for model_name in models:
+        base_url = os.path.join(MODEL_DIR, f"whisper-{model_name}")
+        target_dir = GCS_MODEL_DIR_URL.format(model=model_name)
+        gcs.upload_dir(base_url, target_dir)
+        print(f"✅ {model_name} fully uploaded into {target_dir}")  
 
 if __name__ == "__main__":
     ensure_download_models(["medium", "large-v2"])

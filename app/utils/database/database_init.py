@@ -4,7 +4,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm import Session
 
 from app.utils.database.database_base import Base
-from app.utils.security.security import pwd_context
+from app.utils.security import pwd_context
 from app.database.models import models
 
 from dotenv import load_dotenv
@@ -47,7 +47,11 @@ def create_tables():
 def insert_default_user(db: Session):
     if not db.query(models.User).first():
         hashed_password = pwd_context.hash("testpassword")
-        default_user = models.User(username='testuser', hashed_password=hashed_password)
+        default_user = models.User(
+            username='testuser', 
+            hashed_password=hashed_password,
+            email='testuser@example.com'  # Add required email field
+        )
         db.add(default_user)
         db.commit()
         db.refresh(default_user)
@@ -73,5 +77,6 @@ def init_db():
     finally:
         db.close()
 
-init_db()
+if __name__ == "main":
+    init_db()
 

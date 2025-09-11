@@ -17,7 +17,7 @@ sleep 120
 
 echo "Running evaluation for the medium model..."
 # Step 3: Run the evaluation script for the medium model.
-env MODEL_SIZES=medium python -m app.evaluate
+env MODEL_SIZES=medium python -m app.training.evaluation
 
 pkill -f "vllm serve"
 echo "VLLM server processes terminated."
@@ -34,7 +34,7 @@ sleep 120
 
 echo "Running evaluation for the large-v2 model..."
 # Step 6: Run the evaluation script for the large-v2 model.
-env MODEL_SIZES=large-v2 python -m app.evaluate
+env MODEL_SIZES=large-v2 python -m app.training.evaluation
 
 echo "Workflow complete. Check logs for details."
 

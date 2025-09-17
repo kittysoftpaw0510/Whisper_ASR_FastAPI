@@ -1,5 +1,6 @@
 import os
 import re
+import glob
 import json
 import time
 import torch
@@ -19,7 +20,7 @@ from transformers import (
     Seq2SeqTrainingArguments,
     TrainerCallback
 )
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, get_peft_model, PeftModel
 
 # from app.utils.model.merge import merge_models
 from app.config.config import VLLM_CONFIG
@@ -66,7 +67,7 @@ LAST_K_DECODER_LAYERS = parameterConf[MODEL_NAME]["last_k_decoder_layers"]
 LEARNING_RATE = parameterConf[MODEL_NAME]["learning_rate"]
 NUM_EPOCHS = parameterConf[MODEL_NAME]["num_epochs"]
 
-print("Training {MODEL_NAME} started:")
+print(f"Training {MODEL_NAME} started:")
 print(parameterConf[MODEL_NAME])
 print("="*30)
 
@@ -167,10 +168,26 @@ dataset = DatasetDict({
 })
 dataset["validation"] = raw_ds["validation"] if "validation" in raw_ds else raw_ds["test"]
 
-# ---------------- Preprocessing ----------------
-feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
-tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
-processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+# ---------------- Processor / Tokenizer (prefer OUTPUT_DIR if present) ----------------
+def path_exists(p): 
+    return os.path.exists(p)
+
+if path_exists(OUTPUT_DIR):
+    try:
+        feature_extractor = WhisperFeatureExtractor.from_pretrained(OUTPUT_DIR)
+        tokenizer = WhisperTokenizer.from_pretrained(OUTPUT_DIR, language=LANGUAGE, task=TASK)
+        processor = WhisperProcessor.from_pretrained(OUTPUT_DIR, language=LANGUAGE, task=TASK)
+        print(f"[Load] Processor/Tokenizer loaded from {OUTPUT_DIR}")
+    except Exception:
+        feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
+        tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+        processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+        print(f"[Load] Fallback to base processor/tokenizer from {model_path}")
+else:
+    feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
+    tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+    processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+    print(f"[Load] Processor/Tokenizer from base {model_path}")
 
 # Ensure padding token exists (use EOS)
 if tokenizer.pad_token is None:
@@ -178,6 +195,7 @@ if tokenizer.pad_token is None:
 if processor.tokenizer.pad_token is None:
     processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
+# ---------------- Preprocessing ----------------
 def prepare_batch(batch):
     audio = batch["audio"]  # {'array': np.ndarray, 'sampling_rate': int, 'path': str}
     arr = np.asarray(audio["array"])
@@ -212,52 +230,132 @@ class DataCollatorSpeechSeq2Seq:
 
 data_collator = DataCollatorSpeechSeq2Seq(processor)
 
-# ---------------- Model + LoRA (last-K decoder layers only) ----------------
-base_model = WhisperForConditionalGeneration.from_pretrained(model_path)
-base_model.config.forced_decoder_ids = None
-base_model.config.suppress_tokens = []
-# base_model.config.use_cache = False
+# ---------------- Smart Resume Utilities ----------------
+def has_hf_checkpoints(dir_):
+    return len(glob.glob(os.path.join(dir_, "checkpoint-*"))) > 0
 
-# Align pad token
-base_model.config.pad_token_id = tokenizer.pad_token_id
-try:
-    base_model.generation_config.pad_token_id = tokenizer.pad_token_id
-except Exception:
-    pass
+def latest_hf_checkpoint(dir_):
+    ckpts = glob.glob(os.path.join(dir_, "checkpoint-*"))
+    if not ckpts:
+        return None
+    def step_num(p):
+        try:
+            return int(os.path.basename(p).split("-")[-1])
+        except Exception:
+            return -1
+    ckpts.sort(key=step_num)
+    return ckpts[-1]
 
-# Freeze encoder (protect multilingual acoustic features)
-if FREEZE_ENCODER and hasattr(base_model, "model") and hasattr(base_model.model, "encoder"):
-    for p in base_model.model.encoder.parameters():
+def has_lora_adapters(dir_):
+    return (
+        path_exists(os.path.join(dir_, "adapter_config.json")) or
+        path_exists(os.path.join(dir_, "adapter_model.bin")) or
+        path_exists(os.path.join(dir_, "adapter_model.safetensors"))
+    )
+
+def has_full_model(dir_):
+    return (
+        path_exists(os.path.join(dir_, "config.json")) and
+        (
+            path_exists(os.path.join(dir_, "pytorch_model.bin")) or
+            path_exists(os.path.join(dir_, "model.safetensors"))
+        )
+    )
+
+def build_base_whisper(from_path):
+    m = WhisperForConditionalGeneration.from_pretrained(from_path)
+    m.config.forced_decoder_ids = None
+    m.config.suppress_tokens = []
+    m.config.pad_token_id = tokenizer.pad_token_id
+    try:
+        m.generation_config.pad_token_id = tokenizer.pad_token_id
+    except Exception:
+        pass
+    # Freeze encoder if desired
+    if FREEZE_ENCODER and hasattr(m, "model") and hasattr(m.model, "encoder"):
+        for p in m.model.encoder.parameters():
+            p.requires_grad = False
+    return m
+
+resume_ckpt = latest_hf_checkpoint(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else None
+adapters_present = has_lora_adapters(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
+full_model_present = has_full_model(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
+
+# ---------------- Model + LoRA (last-K decoder layers only) with Smart Resume ----------------
+if resume_ckpt:
+    # Case 1: exact checkpoint resume (best for continuing training seamlessly)
+    print(f"[Resume] Found checkpoint → {resume_ckpt}")
+    base_model = build_base_whisper(model_path)
+    lora_config = LoraConfig(
+        r=LORA_R,
+        lora_alpha=LORA_ALPHA,
+        target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "o_proj"],
+        lora_dropout=LORA_DROPOUT,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
+
+elif adapters_present:
+    # Case 2: LoRA adapters saved in OUTPUT_DIR (no trainer checkpoint)
+    print(f"[Resume] Found LoRA adapters in {OUTPUT_DIR}")
+    base_model = build_base_whisper(model_path)
+    model = PeftModel.from_pretrained(base_model, OUTPUT_DIR)  # loads adapter weights
+    # Ensure only last-K decoder LoRA params are trainable (same gating as before)
+    num_dec = _get_num_decoder_layers(model)
+    layers_to_train = {num_dec - i - 1 for i in range(min(LAST_K_DECODER_LAYERS, num_dec))}
+    for p in model.parameters():
         p.requires_grad = False
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            enable = any(f".decoder.layers.{idx}." in name for idx in layers_to_train)
+            if enable:
+                p.requires_grad = True
 
-# Build LoRA with attention projections; include both "out_proj" and "o_proj" (Whisper uses "out_proj")
-lora_config = LoraConfig(
-    r=LORA_R,
-    lora_alpha=LORA_ALPHA,
-    target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "o_proj"],
-    lora_dropout=LORA_DROPOUT,
-    bias="none"
-)
-model = get_peft_model(base_model, lora_config)
-
-# By default, freeze everything…
-for p in model.parameters():
-    p.requires_grad = False
-
-# …then enable LoRA params only in the last-K decoder layers
-num_dec = _get_num_decoder_layers(model)
-layers_to_train = {num_dec - i - 1 for i in range(min(LAST_K_DECODER_LAYERS, num_dec))}
-for name, p in model.named_parameters():
-    if "lora_" in name:
-        # keep only if belongs to one of the last-K decoder layers
-        enable = any(f".decoder.layers.{idx}." in name for idx in layers_to_train)
-        if enable:
-            p.requires_grad = True
-
-# Required when using gradient checkpointing with (mostly) frozen weights
-# model.gradient_checkpointing_enable()
-# if hasattr(model, "enable_input_require_grads"):
-#     model.enable_input_require_grads()
+elif full_model_present:
+    # Case 3: Merged full model saved (no adapters/checkpoints)
+    print(f"[Resume] Found merged full model in {OUTPUT_DIR}")
+    base_model = build_base_whisper(OUTPUT_DIR)  # start from merged weights
+    # Reapply fresh LoRA for continued fine-tuning (only last-K decoder layers)
+    lora_config = LoraConfig(
+        r=LORA_R,
+        lora_alpha=LORA_ALPHA,
+        target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "o_proj"],
+        lora_dropout=LORA_DROPOUT,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
+    # Freeze all then enable last-K decoder LoRA params
+    for p in model.parameters():
+        p.requires_grad = False
+    num_dec = _get_num_decoder_layers(model)
+    layers_to_train = {num_dec - i - 1 for i in range(min(LAST_K_DECODER_LAYERS, num_dec))}
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            enable = any(f".decoder.layers.{idx}." in name for idx in layers_to_train)
+            if enable:
+                p.requires_grad = True
+else:
+    # Fresh start from base
+    print("[Resume] No existing model artifacts; starting from base model")
+    base_model = build_base_whisper(model_path)
+    lora_config = LoraConfig(
+        r=LORA_R,
+        lora_alpha=LORA_ALPHA,
+        target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "o_proj"],
+        lora_dropout=LORA_DROPOUT,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
+    # Freeze all then enable last-K decoder LoRA params
+    for p in model.parameters():
+        p.requires_grad = False
+    num_dec = _get_num_decoder_layers(model)
+    layers_to_train = {num_dec - i - 1 for i in range(min(LAST_K_DECODER_LAYERS, num_dec))}
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            enable = any(f".decoder.layers.{idx}." in name for idx in layers_to_train)
+            if enable:
+                p.requires_grad = True
 
 # ---------------- Metrics ----------------
 wer_metric = evaluate.load("wer")
@@ -345,12 +443,6 @@ def build_training_args():
     kwargs = dict(base, evaluate_during_training=True)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
-    except TypeError:
-        pass
-    kwargs = dict(base)
-    kwargs.pop("predict_with_generate", None)
-    try:
-        return Seq2SeqTrainingArguments(**kwargs)
     except TypeError as e:
         raise RuntimeError(f"Incompatible transformers version for provided TrainingArguments: {e}")
 
@@ -382,7 +474,10 @@ except TypeError:
     )
 
 print(f"Training on Common Voice v17 - Language: {LANGUAGE}")
-trainer.train()
+if resume_ckpt:
+    trainer.train(resume_from_checkpoint=resume_ckpt)
+else:
+    trainer.train()
 
 # ---------------- Merge & Save (single artifact) ----------------
 # Merge LoRA into the base so you can serve one model without adapters.
@@ -396,3 +491,6 @@ try:
 except Exception as e:
     print(f"Merge failed ({type(e).__name__}: {e}). Saving LoRA model instead.")
     trainer.model.save_pretrained(OUTPUT_DIR)
+
+processor.save_pretrained(OUTPUT_DIR)
+tokenizer.save_pretrained(OUTPUT_DIR)

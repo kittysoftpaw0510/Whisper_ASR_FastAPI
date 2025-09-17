@@ -1,5 +1,6 @@
 import os
 import re
+import glob
 import json
 import time
 import torch
@@ -19,9 +20,9 @@ from transformers import (
     Seq2SeqTrainingArguments,
     TrainerCallback
 )
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, get_peft_model, PeftModel
 
-from app.utils.model.merge import merge_models
+# from app.utils.model.merge import merge_models
 from app.config.config import VLLM_CONFIG
 MODEL_PATHS = {name: cfg.model_path for name, cfg in VLLM_CONFIG.items()}
 
@@ -36,6 +37,9 @@ TASK = "transcribe"                     # "transcribe" or "translate"
 LANGUAGE = os.getenv("LANGUAGE", "bn")  # Common Voice v17 subset code
 HF_DATASET = "mozilla-foundation/common_voice_17_0"
 TARGET_SR = 16000
+
+print(f"Training {MODEL_NAME} started:")
+print("="*30)
 
 # ---------------- Helpers ----------------
 def clean_text(text):
@@ -135,10 +139,26 @@ dataset = DatasetDict({
 })
 dataset["validation"] = raw_ds["validation"] if "validation" in raw_ds else raw_ds["test"]
 
-# ---------------- Preprocessing ----------------
-feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
-tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
-processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+# ---------------- Processor / Tokenizer (prefer OUTPUT_DIR if present) ----------------
+def path_exists(p):
+    return os.path.exists(p)
+
+if path_exists(OUTPUT_DIR):
+    try:
+        feature_extractor = WhisperFeatureExtractor.from_pretrained(OUTPUT_DIR)
+        tokenizer = WhisperTokenizer.from_pretrained(OUTPUT_DIR, language=LANGUAGE, task=TASK)
+        processor = WhisperProcessor.from_pretrained(OUTPUT_DIR, language=LANGUAGE, task=TASK)
+        print(f"[Load] Processor/Tokenizer loaded from {OUTPUT_DIR}")
+    except Exception:
+        feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
+        tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+        processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+        print(f"[Load] Fallback to base processor/tokenizer from {model_path}")
+else:
+    feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
+    tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+    processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+    print(f"[Load] Processor/Tokenizer from base {model_path}")
 
 # Ensure a padding token exists (use EOS), and align processor
 if tokenizer.pad_token is None:
@@ -146,6 +166,7 @@ if tokenizer.pad_token is None:
 if processor.tokenizer.pad_token is None:
     processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
+# ---------------- Preprocessing ----------------
 def prepare_batch(batch):
     audio = batch["audio"]  # {'array': np.ndarray, 'sampling_rate': int, 'path': str}
     arr = np.asarray(audio["array"])
@@ -183,26 +204,99 @@ class DataCollatorSpeechSeq2Seq:
 
 data_collator = DataCollatorSpeechSeq2Seq(processor)
 
-# ---------------- Model + LoRA ----------------
-model = WhisperForConditionalGeneration.from_pretrained(model_path)
-model.config.forced_decoder_ids = None
-model.config.suppress_tokens = []
+# ---------------- Smart Resume Utilities ----------------
+def has_hf_checkpoints(dir_):
+    return len(glob.glob(os.path.join(dir_, "checkpoint-*"))) > 0
 
-# Align model pad token with tokenizer
-model.config.pad_token_id = tokenizer.pad_token_id
-try:
-    model.generation_config.pad_token_id = tokenizer.pad_token_id
-except Exception:
-    pass
+def latest_hf_checkpoint(dir_):
+    ckpts = glob.glob(os.path.join(dir_, "checkpoint-*"))
+    if not ckpts:
+        return None
+    def step_num(p):
+        try:
+            return int(os.path.basename(p).split("-")[-1])
+        except Exception:
+            return -1
+    ckpts.sort(key=step_num)
+    return ckpts[-1]
 
-lora_config = LoraConfig(
-    r=16,
-    lora_alpha=32,
-    target_modules=["q_proj", "v_proj"],
-    lora_dropout=0.05,
-    bias="none"
-)
-model = get_peft_model(model, lora_config)
+def has_lora_adapters(dir_):
+    return (
+        path_exists(os.path.join(dir_, "adapter_config.json")) or
+        path_exists(os.path.join(dir_, "adapter_model.bin")) or
+        path_exists(os.path.join(dir_, "adapter_model.safetensors"))
+    )
+
+def has_full_model(dir_):
+    return (
+        path_exists(os.path.join(dir_, "config.json")) and
+        (
+            path_exists(os.path.join(dir_, "pytorch_model.bin")) or
+            path_exists(os.path.join(dir_, "model.safetensors"))
+        )
+    )
+
+def build_base_whisper(from_path):
+    m = WhisperForConditionalGeneration.from_pretrained(from_path)
+    m.config.forced_decoder_ids = None
+    m.config.suppress_tokens = []
+    m.config.pad_token_id = tokenizer.pad_token_id
+    try:
+        m.generation_config.pad_token_id = tokenizer.pad_token_id
+    except Exception:
+        pass
+    return m
+
+resume_ckpt = latest_hf_checkpoint(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else None
+adapters_present = has_lora_adapters(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
+full_model_present = has_full_model(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
+
+# ---------------- Model + LoRA (smart resume) ----------------
+if resume_ckpt:
+    # Case 1: exact checkpoint resume
+    print(f"[Resume] Found checkpoint → {resume_ckpt}")
+    base_model = build_base_whisper(model_path)
+    lora_config = LoraConfig(
+        r=16,
+        lora_alpha=32,
+        target_modules=["q_proj", "v_proj"],
+        lora_dropout=0.05,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
+
+elif adapters_present:
+    # Case 2: LoRA adapters only
+    print(f"[Resume] Found LoRA adapters in {OUTPUT_DIR}")
+    base_model = build_base_whisper(model_path)
+    model = PeftModel.from_pretrained(base_model, OUTPUT_DIR)  # loads adapter weights
+
+elif full_model_present:
+    # Case 3: merged full model only
+    print(f"[Resume] Found merged full model in {OUTPUT_DIR}")
+    base_model = build_base_whisper(OUTPUT_DIR)  # start from merged weights
+    # Reapply fresh LoRA so you can keep fine-tuning
+    lora_config = LoraConfig(
+        r=16,
+        lora_alpha=32,
+        target_modules=["q_proj", "v_proj"],
+        lora_dropout=0.05,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
+
+else:
+    # Fresh start
+    print("[Resume] No existing model artifacts; starting from base model")
+    base_model = build_base_whisper(model_path)
+    lora_config = LoraConfig(
+        r=16,
+        lora_alpha=32,
+        target_modules=["q_proj", "v_proj"],
+        lora_dropout=0.05,
+        bias="none"
+    )
+    model = get_peft_model(base_model, lora_config)
 
 # ---------------- Metrics ----------------
 wer_metric = evaluate.load("wer")
@@ -242,7 +336,7 @@ class HourlyCheckpointCallback(TrainerCallback):
                 model_ref.save_pretrained(checkpoint_dir)
                 tokenizer.save_pretrained(checkpoint_dir)
                 processor.save_pretrained(checkpoint_dir)
-                print(f"\n[HourlyCheckpoint] Saved fallback checkpoint at step {state.global_step} â†’ {checkpoint_dir}")
+                print(f"\n[HourlyCheckpoint] Saved fallback checkpoint at step {state.global_step} -> {checkpoint_dir}")
             else:
                 print(f"\n[HourlyCheckpoint] (skip) model ref unavailable at step {state.global_step}")
             self.last_save_time = now
@@ -338,18 +432,10 @@ except TypeError:
     )
 
 print(f"Training on Common Voice v17 - Language: {LANGUAGE}")
-trainer.train()
-
-# ---------------- Final Save ----------------
-# trainer.save_model(OUTPUT_DIR)
-# processor.save_pretrained(OUTPUT_DIR)
-
-# print(f"Fine-tuned model saved at {OUTPUT_DIR}")
-# print("Done.")
-
-# merge_models(model_path, OUTPUT_DIR, OUTPUT_DIR + "-merged")
-# print("Merged model saved at", OUTPUT_DIR + "-merged")
-
+if resume_ckpt:
+    trainer.train(resume_from_checkpoint=resume_ckpt)
+else:
+    trainer.train()
 
 # ---------------- Merge & Save (single artifact) ----------------
 # Merge LoRA into the base so you can serve one model without adapters.
@@ -363,3 +449,6 @@ try:
 except Exception as e:
     print(f"Merge failed ({type(e).__name__}: {e}). Saving LoRA model instead.")
     trainer.model.save_pretrained(OUTPUT_DIR)
+
+processor.save_pretrained(OUTPUT_DIR)
+tokenizer.save_pretrained(OUTPUT_DIR)

@@ -9,9 +9,9 @@ load_dotenv()
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 MODEL_DIR = os.path.join(PERSISTENT_DIR, "models")
 
-GCS_MODEL_DIR_URL = "upwork-temporary-access/models/whisper-{model}"
+GCS_MODEL_DIR_URL = "gs://upwork-temporary-access/models/whisper-{model}"
 
-GCS_CREDENTIAL_PATH = "path/to/credential.json"
+GCS_CREDENTIAL_PATH = os.getenv("GCS_CREDENTIAL_PATH", "credential.json")
 
 gcs = GCSHelper(GCS_CREDENTIAL_PATH)
 

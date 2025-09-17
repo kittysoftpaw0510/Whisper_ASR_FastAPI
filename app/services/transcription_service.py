@@ -8,7 +8,7 @@ import numpy as np
 import httpx
 from pedalboard.io import AudioFile  # only used if process_audio=True (you said it's off)
 
-from app.core.config import VLLM_CONFIG
+from app.config.config import VLLM_CONFIG
 
 # ------------------- Model/Server Config -------------------
 VLLM_SERVERS = {name: cfg.vllm_server.base_url() for name, cfg in VLLM_CONFIG.items()}

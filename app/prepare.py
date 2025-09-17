@@ -40,13 +40,11 @@ def download_models(models=None):
     
     print("✅ Models download completed")
 
-def download_datasets(models=None):
+def download_datasets():
     """Download datasets from GCS"""
-    if models is None:
-        models = DEFAULT_MODELS
     
-    print(f"📥 Downloading datasets for models: {models}")
-    ensure_download_dataset(models)
+    print(f"📥 Downloading datasets")
+    ensure_download_dataset()
     print("✅ Dataset download completed")
 
 def prepare_database():

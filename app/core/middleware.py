@@ -11,7 +11,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from starlette.responses import JSONResponse
 
-from app.core.config import settings
+from app.config.config import settings
 
 
 def setup_cors_middleware(app: FastAPI) -> None:

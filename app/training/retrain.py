@@ -9,7 +9,7 @@ import evaluate
 from dataclasses import dataclass
 from typing import Any, Dict, List, Union
 
-from datasets import Dataset, Audio, DatasetDict
+from datasets import load_dataset, Audio, DatasetDict
 from transformers import (
     WhisperFeatureExtractor,
     WhisperTokenizer,
@@ -21,14 +21,21 @@ from transformers import (
 )
 from peft import LoraConfig, get_peft_model
 
+from app.utils.model.merge import merge_models
+from app.config.config import VLLM_CONFIG
+MODEL_PATHS = {name: cfg.model_path for name, cfg in VLLM_CONFIG.items()}
+
 # ---------------- Config ----------------
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
-AUDIO_DIR = os.path.join(PERSISTENT_DIR, "dataset/training/audio")
-JSON_DIR = os.path.join(PERSISTENT_DIR, "dataset/training/transcription")
-OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "models", "whisper-finetuned-multilang")
 
-MODEL_NAME = "openai/whisper-small"   # change to medium, large-v2, etc.
-TASK = "transcribe"
+MODEL_NAME = "medium"
+model_path = MODEL_PATHS[MODEL_NAME]
+OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "models", f"whisper-{MODEL_NAME}-finetuned")
+
+TASK = "transcribe"                     # "transcribe" or "translate"
+LANGUAGE = os.getenv("LANGUAGE", "bn")  # Common Voice v17 subset code
+HF_DATASET = "mozilla-foundation/common_voice_17_0"
+TARGET_SR = 16000
 
 # ---------------- Helpers ----------------
 def clean_text(text):
@@ -36,74 +43,128 @@ def clean_text(text):
     text = re.sub(r"<.*?>", "", text)
     return " ".join(text.split())
 
-def load_reference(json_path):
+def _frames_channels(x: np.ndarray) -> np.ndarray:
+    """
+    Return audio shaped as (frames, channels), float32.
+    Accepts:
+      - (frames,)
+      - (frames, channels)
+      - (channels, frames)
+    """
+    x = np.asarray(x)
+    if x.ndim == 1:
+        x = x[:, None]
+    elif x.ndim == 2:
+        h, w = x.shape
+        if h <= 8 and w > 8:  # likely (channels, frames)
+            x = x.T
+    else:
+        x = x.reshape(-1, 1)
+    return x.astype(np.float32, copy=False)
+
+def _mix_to_mono(x_fc: np.ndarray) -> np.ndarray:
+    # x_fc: (frames, channels) -> (frames,)
+    if x_fc.ndim == 2 and x_fc.shape[1] > 1:
+        return x_fc.mean(axis=1).astype(np.float32, copy=False)
+    if x_fc.ndim == 2 and x_fc.shape[1] == 1:
+        return x_fc[:, 0].astype(np.float32, copy=False)
+    return x_fc.astype(np.float32, copy=False)
+
+def _resample_linear_np(x: np.ndarray, orig_sr: int, target_sr: int = TARGET_SR) -> np.ndarray:
+    x = np.asarray(x, dtype=np.float32)
+    if orig_sr == target_sr:
+        return x
+    n = x.shape[0]
+    new_n = int(round(n * (target_sr / float(orig_sr))))
+    if new_n <= 1 or n <= 1:
+        return np.zeros(max(new_n, 1), dtype=np.float32)
+    xp = np.arange(n, dtype=np.float64)
+    x_new = np.linspace(0, n - 1, num=new_n, dtype=np.float64)
+    return np.interp(x_new, xp, x).astype(np.float32, copy=False)
+
+def _resample_with_pedalboard(x_fc: np.ndarray, sr: int, target_sr: int = TARGET_SR) -> np.ndarray:
+    """
+    Try pedalboard.Resample; fall back to NumPy if unavailable.
+    """
     try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        from pedalboard import Pedalboard, Resample  # MixToMono may not exist in your build
+        board = Pedalboard([Resample(target_sr)])
+        y_fc = board(x_fc.astype(np.float32, copy=False), sr)  # (frames, channels)
+        return y_fc.astype(np.float32, copy=False)
     except Exception:
-        return None, None, None
-    segments = [seg for seg in data.get("AudioChunk", {}).get("Segments", []) if seg.get("Text", "").strip()]
-    if not segments:
-        return None, None, None
-    text = clean_text(" ".join(seg["Text"] for seg in segments).strip())
+        # Fall back: mono first, then NumPy resample
+        mono = _mix_to_mono(x_fc)
+        mono_rs = _resample_linear_np(mono, sr, target_sr)
+        return mono_rs[:, None]
 
-    lang = None
-    if "PrimaryLanguage" in segments[0]:
-        raw = segments[0]["PrimaryLanguage"][0]
-        lang = raw.split("-")[0]
-    return text, segments, lang
+def _mono_and_resample(arr: np.ndarray, sr: int) -> np.ndarray:
+    """
+    Resample to 16k (prefer pedalboard.Resample), then mix to mono in NumPy.
+    Returns mono 1D float32.
+    """
+    x_fc = _frames_channels(arr)
+    y_fc = _resample_with_pedalboard(x_fc, sr, TARGET_SR)
+    y_mono = _mix_to_mono(y_fc)
+    return y_mono
 
-# ---------------- Build dataset list ----------------
-samples = []
-for lang_dir in os.listdir(JSON_DIR):
-    trans_path = os.path.join(JSON_DIR, lang_dir)
-    audio_path = os.path.join(AUDIO_DIR, lang_dir)
-    if not os.path.isdir(trans_path) or not os.path.isdir(audio_path):
-        continue
+# ---------------- Load Common Voice v17 ----------------
+# Avoid any Datasets-driven mono/resample (those call librosa/numba).
+print(f"Loading Common Voice v17 for language: {LANGUAGE}")
+raw_ds = load_dataset(HF_DATASET, LANGUAGE)
 
-    for jf in os.listdir(trans_path):
-        if not jf.endswith(".json"):
-            continue
-        base = os.path.splitext(jf)[0]
-        af_candidates = [os.path.join(audio_path, f) for f in os.listdir(audio_path) if os.path.splitext(f)[0] == base]
-        if not af_candidates:
-            continue
+# Avoid decoding audio during text filtering/cleaning to prevent librosa imports
+raw_ds = raw_ds.cast_column("audio", Audio(decode=False))
 
-        ref_text, segments, lang = load_reference(os.path.join(trans_path, jf))
-        if not ref_text:
-            continue
+# Keep only needed columns and ensure sentence exists, with basic cleanup
+cols_to_keep = ["audio", "sentence"]
+for split in list(raw_ds.keys()):
+    raw_ds[split] = raw_ds[split].filter(
+        lambda ex: ex.get("sentence") is not None and ex["sentence"].strip() != ""
+    )
+    raw_ds[split] = raw_ds[split].map(lambda ex: {"sentence": clean_text(ex["sentence"])})
+    present = [c for c in cols_to_keep if c in raw_ds[split].column_names]
+    raw_ds[split] = raw_ds[split].remove_columns([c for c in raw_ds[split].column_names if c not in present])
 
-        # fallback: use folder name as language
-        if not lang:
-            lang = lang_dir
+# Re-enable decoding, but DO NOT mono or resample here (avoids librosa).
+raw_ds = raw_ds.cast_column("audio", Audio(decode=True, mono=False))
 
-        samples.append({"audio": af_candidates[0], "sentence": ref_text, "language": lang})
-
-print(f"Loaded {len(samples)} samples across {len(set(s['language'] for s in samples))} languages")
-
-# ---------------- Hugging Face dataset ----------------
-dataset = Dataset.from_list(samples)
-dataset = dataset.cast_column("audio", Audio(sampling_rate=16000))
-
-# Split train/test
-dataset = dataset.train_test_split(test_size=0.1, seed=42)
-dataset = DatasetDict({"train": dataset["train"], "test": dataset["test"]})
+# Create a DatasetDict with train/validation/test
+dataset = DatasetDict({
+    "train": raw_ds["train"],
+    "test": raw_ds["test"],
+})
+dataset["validation"] = raw_ds["validation"] if "validation" in raw_ds else raw_ds["test"]
 
 # ---------------- Preprocessing ----------------
-feature_extractor = WhisperFeatureExtractor.from_pretrained(MODEL_NAME)
-tokenizer = WhisperTokenizer.from_pretrained(MODEL_NAME, task=TASK)
-processor = WhisperProcessor.from_pretrained(MODEL_NAME, task=TASK)
+feature_extractor = WhisperFeatureExtractor.from_pretrained(model_path)
+tokenizer = WhisperTokenizer.from_pretrained(model_path, language=LANGUAGE, task=TASK)
+processor = WhisperProcessor.from_pretrained(model_path, language=LANGUAGE, task=TASK)
 
-def prepare_dataset(batch):
-    audio = batch["audio"]
-    batch["input_features"] = feature_extractor(audio["array"], sampling_rate=audio["sampling_rate"]).input_features[0]
+# Ensure a padding token exists (use EOS), and align processor
+if tokenizer.pad_token is None:
+    tokenizer.pad_token = tokenizer.eos_token
+if processor.tokenizer.pad_token is None:
+    processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
-    # language-specific tokenization
-    tok = WhisperTokenizer.from_pretrained(MODEL_NAME, language=batch["language"], task=TASK)
-    batch["labels"] = tok(batch["sentence"]).input_ids
+def prepare_batch(batch):
+    audio = batch["audio"]  # {'array': np.ndarray, 'sampling_rate': int, 'path': str}
+    arr = np.asarray(audio["array"])
+    sr = int(audio["sampling_rate"])
+
+    # Resample to 16k with pedalboard.Resample if available; mono in NumPy
+    arr16k = _mono_and_resample(arr, sr)
+
+    # Extract features at 16k (no internal resampling needed)
+    batch["input_features"] = feature_extractor(arr16k, sampling_rate=TARGET_SR).input_features[0]
+    batch["labels"] = tokenizer(batch["sentence"]).input_ids
     return batch
 
-dataset = dataset.map(prepare_dataset, remove_columns=dataset["train"].column_names)
+num_proc = os.cpu_count() or 1
+dataset = dataset.map(
+    prepare_batch,
+    remove_columns=dataset["train"].column_names,
+    num_proc=min(8, num_proc)
+)
 
 # ---------------- Data Collator ----------------
 @dataclass
@@ -123,7 +184,17 @@ class DataCollatorSpeechSeq2Seq:
 data_collator = DataCollatorSpeechSeq2Seq(processor)
 
 # ---------------- Model + LoRA ----------------
-model = WhisperForConditionalGeneration.from_pretrained(MODEL_NAME)
+model = WhisperForConditionalGeneration.from_pretrained(model_path)
+model.config.forced_decoder_ids = None
+model.config.suppress_tokens = []
+
+# Align model pad token with tokenizer
+model.config.pad_token_id = tokenizer.pad_token_id
+try:
+    model.generation_config.pad_token_id = tokenizer.pad_token_id
+except Exception:
+    pass
+
 lora_config = LoraConfig(
     r=16,
     lora_alpha=32,
@@ -139,11 +210,11 @@ wer_metric = evaluate.load("wer")
 def compute_metrics(pred):
     pred_ids = pred.predictions
     label_ids = pred.label_ids
-
+    if isinstance(pred_ids, (tuple, list)):
+        pred_ids = pred_ids[0]
     pred_str = tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
     label_ids[label_ids == -100] = tokenizer.pad_token_id
     label_str = tokenizer.batch_decode(label_ids, skip_special_tokens=True)
-
     wer = wer_metric.compute(predictions=pred_str, references=label_str)
     return {"wer": wer}
 
@@ -164,12 +235,18 @@ class HourlyCheckpointCallback(TrainerCallback):
         now = time.time()
         if now - self.last_save_time >= self.interval:
             checkpoint_dir = f"{self.save_dir}/hourly-{int(state.global_step)}"
-            kwargs["model"].save_pretrained(checkpoint_dir)
-            kwargs["tokenizer"].save_pretrained(checkpoint_dir)
-            print(f"\n[HourlyCheckpoint] Saved fallback checkpoint at step {state.global_step} → {checkpoint_dir}")
+            model_ref = kwargs.get("model", None)
+            if model_ref is None and hasattr(self, "trainer") and hasattr(self.trainer, "model"):
+                model_ref = self.trainer.model
+            if model_ref is not None:
+                model_ref.save_pretrained(checkpoint_dir)
+                tokenizer.save_pretrained(checkpoint_dir)
+                processor.save_pretrained(checkpoint_dir)
+                print(f"\n[HourlyCheckpoint] Saved fallback checkpoint at step {state.global_step} â†’ {checkpoint_dir}")
+            else:
+                print(f"\n[HourlyCheckpoint] (skip) model ref unavailable at step {state.global_step}")
             self.last_save_time = now
 
-            # manage old checkpoints
             self.saved.append(checkpoint_dir)
             if len(self.saved) > self.keep_last:
                 old = self.saved.pop(0)
@@ -178,41 +255,111 @@ class HourlyCheckpointCallback(TrainerCallback):
                     print(f"[HourlyCheckpoint] Removed old checkpoint {old}")
         return control
 
-# ---------------- Training ----------------
-training_args = Seq2SeqTrainingArguments(
-    output_dir=OUTPUT_DIR,
-    per_device_train_batch_size=4,
-    gradient_accumulation_steps=4,
-    learning_rate=1e-4,
-    warmup_steps=200,
-    num_train_epochs=5,
-    save_steps=500,
-    eval_steps=500,
-    logging_steps=100,
-    evaluation_strategy="steps",
-    save_total_limit=2,
-    predict_with_generate=True,
-    generation_max_length=225,
-    fp16=torch.cuda.is_available(),
-    push_to_hub=False
-)
+# ---------------- TrainingArguments (version-flexible) ----------------
+def build_training_args():
+    """
+    Try modern args first; if the installed transformers version
+    rejects them, progressively fall back to older-compatible flags.
+    """
+    base = dict(
+        output_dir=OUTPUT_DIR,
+        per_device_train_batch_size=4,
+        gradient_accumulation_steps=4,
+        learning_rate=1e-4,
+        warmup_steps=200,
+        num_train_epochs=1,
+        save_steps=1000,
+        eval_steps=1000,
+        logging_steps=100,
+        save_total_limit=2,
+        predict_with_generate=True,
+        fp16=torch.cuda.is_available(),
+        push_to_hub=False,
+        report_to=[],  # disable W&B etc.
+    )
+
+    # Attempt 1: modern style
+    kwargs = dict(base, evaluation_strategy="steps", generation_max_length=225)
+    try:
+        return Seq2SeqTrainingArguments(**kwargs)
+    except TypeError:
+        pass
+
+    # Attempt 2: remove evaluation_strategy, use evaluate_during_training=True (older)
+    kwargs = dict(base, generation_max_length=225, evaluate_during_training=True)
+    try:
+        return Seq2SeqTrainingArguments(**kwargs)
+    except TypeError:
+        pass
+
+    # Attempt 3: drop generation_max_length (very old)
+    kwargs = dict(base, evaluate_during_training=True)
+    try:
+        return Seq2SeqTrainingArguments(**kwargs)
+    except TypeError:
+        pass
+
+    # Attempt 4: drop predict_with_generate too (ancient)
+    kwargs = dict(base)
+    kwargs.pop("predict_with_generate", None)
+    try:
+        return Seq2SeqTrainingArguments(**kwargs)
+    except TypeError as e:
+        raise RuntimeError(
+            f"Incompatible transformers version for provided TrainingArguments: {e}"
+        )
+
+training_args = build_training_args()
 
 hourly_callback = HourlyCheckpointCallback(save_dir=OUTPUT_DIR, interval_seconds=3600, keep_last=2)
 
-trainer = Seq2SeqTrainer(
-    args=training_args,
-    model=model,
-    train_dataset=dataset["train"],
-    eval_dataset=dataset["test"],
-    data_collator=data_collator,
-    compute_metrics=compute_metrics,
-    tokenizer=processor.feature_extractor,
-    callbacks=[hourly_callback]
-)
+# Prefer processing_class if available; otherwise fall back to tokenizer=
+try:
+    trainer = Seq2SeqTrainer(
+        args=training_args,
+        model=model,
+        train_dataset=dataset["train"],
+        eval_dataset=dataset["validation"],
+        data_collator=data_collator,
+        compute_metrics=compute_metrics,
+        processing_class=processor,  # preferred in newer versions
+        callbacks=[hourly_callback]
+    )
+except TypeError:
+    trainer = Seq2SeqTrainer(
+        args=training_args,
+        model=model,
+        train_dataset=dataset["train"],
+        eval_dataset=dataset["validation"],
+        data_collator=data_collator,
+        compute_metrics=compute_metrics,
+        tokenizer=tokenizer,  # fallback for older versions
+        callbacks=[hourly_callback]
+    )
 
+print(f"Training on Common Voice v17 - Language: {LANGUAGE}")
 trainer.train()
 
-# ---------------- Save final ----------------
-trainer.save_model(OUTPUT_DIR)
-processor.save_pretrained(OUTPUT_DIR)
-print(f"Multilingual fine-tuned model saved at {OUTPUT_DIR}")
+# ---------------- Final Save ----------------
+# trainer.save_model(OUTPUT_DIR)
+# processor.save_pretrained(OUTPUT_DIR)
+
+# print(f"Fine-tuned model saved at {OUTPUT_DIR}")
+# print("Done.")
+
+# merge_models(model_path, OUTPUT_DIR, OUTPUT_DIR + "-merged")
+# print("Merged model saved at", OUTPUT_DIR + "-merged")
+
+
+# ---------------- Merge & Save (single artifact) ----------------
+# Merge LoRA into the base so you can serve one model without adapters.
+merged_saved = False
+try:
+    # trainer.model is a PeftModel; merge to base weights
+    merged = trainer.model.merge_and_unload()
+    merged.save_pretrained(OUTPUT_DIR)
+    merged_saved = True
+    print(f"Merged model saved at {OUTPUT_DIR}")
+except Exception as e:
+    print(f"Merge failed ({type(e).__name__}: {e}). Saving LoRA model instead.")
+    trainer.model.save_pretrained(OUTPUT_DIR)

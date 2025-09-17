@@ -439,16 +439,22 @@ else:
 
 # ---------------- Merge & Save (single artifact) ----------------
 # Merge LoRA into the base so you can serve one model without adapters.
-merged_saved = False
+# --- Final merge & clean export ---
 try:
-    # trainer.model is a PeftModel; merge to base weights
-    merged = trainer.model.merge_and_unload()
-    merged.save_pretrained(OUTPUT_DIR)
-    merged_saved = True
-    print(f"Merged model saved at {OUTPUT_DIR}")
+    merged = trainer.model.merge_and_unload()  # folds LoRA into base weights
+    merged.save_pretrained(
+        OUTPUT_DIR,
+        safe_serialization=False,   # -> write pytorch_model.bin
+        max_shard_size="20GB"       # avoid sharding
+    )
+    print(f"Merged model saved at {OUTPUT_DIR} (pytorch_model.bin)")
 except Exception as e:
     print(f"Merge failed ({type(e).__name__}: {e}). Saving LoRA model instead.")
-    trainer.model.save_pretrained(OUTPUT_DIR)
+    trainer.model.save_pretrained(
+        OUTPUT_DIR,
+        safe_serialization=False,
+        max_shard_size="20GB"
+    )
 
 processor.save_pretrained(OUTPUT_DIR)
 tokenizer.save_pretrained(OUTPUT_DIR)

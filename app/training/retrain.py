@@ -1,7 +1,6 @@
 import os
 import re
 import glob
-import json
 import time
 import torch
 import shutil
@@ -22,13 +21,13 @@ from transformers import (
 )
 from peft import LoraConfig, get_peft_model, PeftModel
 
-# from app.utils.model.merge import merge_models
+# =========================
+# Config
+# =========================
 from app.config.config import VLLM_CONFIG
 MODEL_PATHS = {name: cfg.model_path for name, cfg in VLLM_CONFIG.items()}
 
-# ---------------- Config ----------------
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
-
 MODEL_NAME = "medium"
 model_path = MODEL_PATHS[MODEL_NAME]
 OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "models", f"whisper-{MODEL_NAME}-finetuned")
@@ -38,23 +37,36 @@ LANGUAGE = os.getenv("LANGUAGE", "bn")  # Common Voice v17 subset code
 HF_DATASET = "mozilla-foundation/common_voice_17_0"
 TARGET_SR = 16000
 
+# Training knobs (match your earlier medium setup)
+FREEZE_ENCODER = True
+LAST_K_DECODER_LAYERS = 4          # train LoRA on the last 4 decoder layers
+LEARNING_RATE = 1e-4               # modest LR for LoRA on medium
+NUM_EPOCHS = 1                     # adjust as you like
+LORA_R = 16
+LORA_ALPHA = 32
+LORA_DROPOUT = 0.05
+
+# LoRA targets used for your medium runs
+TARGET_LORA_MODULES = ["q_proj", "v_proj"]
+
 print(f"Training {MODEL_NAME} started:")
 print("="*30)
 
-# ---------------- Helpers ----------------
+try:
+    torch.set_float32_matmul_precision("high")
+except Exception:
+    pass
+torch.backends.cudnn.benchmark = True
+
+# =========================
+# Helpers
+# =========================
 def clean_text(text):
     text = re.sub(r"<\|.*?\|>", "", text)
     text = re.sub(r"<.*?>", "", text)
     return " ".join(text.split())
 
 def _frames_channels(x: np.ndarray) -> np.ndarray:
-    """
-    Return audio shaped as (frames, channels), float32.
-    Accepts:
-      - (frames,)
-      - (frames, channels)
-      - (channels, frames)
-    """
     x = np.asarray(x)
     if x.ndim == 1:
         x = x[:, None]
@@ -91,12 +103,11 @@ def _resample_with_pedalboard(x_fc: np.ndarray, sr: int, target_sr: int = TARGET
     Try pedalboard.Resample; fall back to NumPy if unavailable.
     """
     try:
-        from pedalboard import Pedalboard, Resample  # MixToMono may not exist in your build
+        from pedalboard import Pedalboard, Resample
         board = Pedalboard([Resample(target_sr)])
         y_fc = board(x_fc.astype(np.float32, copy=False), sr)  # (frames, channels)
         return y_fc.astype(np.float32, copy=False)
     except Exception:
-        # Fall back: mono first, then NumPy resample
         mono = _mix_to_mono(x_fc)
         mono_rs = _resample_linear_np(mono, sr, target_sr)
         return mono_rs[:, None]
@@ -111,8 +122,26 @@ def _mono_and_resample(arr: np.ndarray, sr: int) -> np.ndarray:
     y_mono = _mix_to_mono(y_fc)
     return y_mono
 
-# ---------------- Load Common Voice v17 ----------------
-# Avoid any Datasets-driven mono/resample (those call librosa/numba).
+def _get_num_decoder_layers(model) -> int:
+    n = getattr(model.config, "num_decoder_layers", None)
+    if n is None:
+        n = getattr(model.config, "decoder_layers", None)
+    if n is None:
+        # Fallback: scan parameter names to find max decoder idx
+        max_idx = -1
+        for nparam, _ in model.named_parameters():
+            m = re.search(r"\.decoder\.layers\.(\d+)\.", nparam)
+            if m:
+                max_idx = max(max_idx, int(m.group(1)))
+        if max_idx >= 0:
+            n = max_idx + 1
+    if n is None:
+        raise RuntimeError("Could not determine number of decoder layers.")
+    return int(n)
+
+# =========================
+# Load dataset
+# =========================
 print(f"Loading Common Voice v17 for language: {LANGUAGE}")
 raw_ds = load_dataset(HF_DATASET, LANGUAGE)
 
@@ -139,7 +168,9 @@ dataset = DatasetDict({
 })
 dataset["validation"] = raw_ds["validation"] if "validation" in raw_ds else raw_ds["test"]
 
-# ---------------- Processor / Tokenizer (prefer OUTPUT_DIR if present) ----------------
+# =========================
+# Processor / Tokenizer (prefer OUTPUT_DIR if present)
+# =========================
 def path_exists(p):
     return os.path.exists(p)
 
@@ -166,7 +197,9 @@ if tokenizer.pad_token is None:
 if processor.tokenizer.pad_token is None:
     processor.tokenizer.pad_token = processor.tokenizer.eos_token
 
-# ---------------- Preprocessing ----------------
+# =========================
+# Preprocessing
+# =========================
 def prepare_batch(batch):
     audio = batch["audio"]  # {'array': np.ndarray, 'sampling_rate': int, 'path': str}
     arr = np.asarray(audio["array"])
@@ -187,7 +220,9 @@ dataset = dataset.map(
     num_proc=min(8, num_proc)
 )
 
-# ---------------- Data Collator ----------------
+# =========================
+# Data Collator
+# =========================
 @dataclass
 class DataCollatorSpeechSeq2Seq:
     processor: Any
@@ -204,10 +239,9 @@ class DataCollatorSpeechSeq2Seq:
 
 data_collator = DataCollatorSpeechSeq2Seq(processor)
 
-# ---------------- Smart Resume Utilities ----------------
-def has_hf_checkpoints(dir_):
-    return len(glob.glob(os.path.join(dir_, "checkpoint-*"))) > 0
-
+# =========================
+# Smart Resume Utilities
+# =========================
 def latest_hf_checkpoint(dir_):
     ckpts = glob.glob(os.path.join(dir_, "checkpoint-*"))
     if not ckpts:
@@ -221,86 +255,105 @@ def latest_hf_checkpoint(dir_):
     return ckpts[-1]
 
 def has_lora_adapters(dir_):
-    return (
-        path_exists(os.path.join(dir_, "adapter_config.json")) or
-        path_exists(os.path.join(dir_, "adapter_model.bin")) or
-        path_exists(os.path.join(dir_, "adapter_model.safetensors"))
-    )
+    return any(os.path.exists(os.path.join(dir_, fn)) for fn in [
+        "adapter_config.json", "adapter_model.bin", "adapter_model.safetensors"
+    ])
 
 def has_full_model(dir_):
-    return (
-        path_exists(os.path.join(dir_, "config.json")) and
-        (
-            path_exists(os.path.join(dir_, "pytorch_model.bin")) or
-            path_exists(os.path.join(dir_, "model.safetensors"))
-        )
-    )
+    if not os.path.exists(os.path.join(dir_, "config.json")):
+        return False
+    return any(os.path.exists(os.path.join(dir_, fn)) for fn in [
+        "pytorch_model.bin", "model.safetensors", "model.safetensors.index.json"
+    ])
 
 def build_base_whisper(from_path):
     m = WhisperForConditionalGeneration.from_pretrained(from_path)
     m.config.forced_decoder_ids = None
     m.config.suppress_tokens = []
+    # pad token align
     m.config.pad_token_id = tokenizer.pad_token_id
     try:
         m.generation_config.pad_token_id = tokenizer.pad_token_id
     except Exception:
         pass
+    # freeze encoder (optional)
+    if FREEZE_ENCODER and hasattr(m, "model") and hasattr(m.model, "encoder"):
+        for p in m.model.encoder.parameters():
+            p.requires_grad = False
     return m
 
 resume_ckpt = latest_hf_checkpoint(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else None
 adapters_present = has_lora_adapters(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
 full_model_present = has_full_model(OUTPUT_DIR) if path_exists(OUTPUT_DIR) else False
 
-# ---------------- Model + LoRA (smart resume) ----------------
+def make_lora_config():
+    return LoraConfig(
+        r=LORA_R,
+        lora_alpha=LORA_ALPHA,
+        target_modules=TARGET_LORA_MODULES,
+        lora_dropout=LORA_DROPOUT,
+        bias="none"
+    )
+
+def apply_last_k_gating(model):
+    # freeze all, enable only last-K decoder LoRA params
+    for p in model.parameters():
+        p.requires_grad = False
+    num_dec = _get_num_decoder_layers(model)
+    layers_to_train = {num_dec - i - 1 for i in range(min(LAST_K_DECODER_LAYERS, num_dec))}
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            enable = any(f".decoder.layers.{idx}." in name for idx in layers_to_train)
+            if enable:
+                p.requires_grad = True
+
+# =========================
+# Model + LoRA (smart resume)
+# =========================
 if resume_ckpt:
     # Case 1: exact checkpoint resume
     print(f"[Resume] Found checkpoint → {resume_ckpt}")
     base_model = build_base_whisper(model_path)
-    lora_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        target_modules=["q_proj", "v_proj"],
-        lora_dropout=0.05,
-        bias="none"
-    )
-    model = get_peft_model(base_model, lora_config)
+    model = get_peft_model(base_model, make_lora_config())
+    apply_last_k_gating(model)
 
 elif adapters_present:
     # Case 2: LoRA adapters only
     print(f"[Resume] Found LoRA adapters in {OUTPUT_DIR}")
     base_model = build_base_whisper(model_path)
     model = PeftModel.from_pretrained(base_model, OUTPUT_DIR)  # loads adapter weights
+    apply_last_k_gating(model)
 
 elif full_model_present:
     # Case 3: merged full model only
     print(f"[Resume] Found merged full model in {OUTPUT_DIR}")
     base_model = build_base_whisper(OUTPUT_DIR)  # start from merged weights
     # Reapply fresh LoRA so you can keep fine-tuning
-    lora_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        target_modules=["q_proj", "v_proj"],
-        lora_dropout=0.05,
-        bias="none"
-    )
-    model = get_peft_model(base_model, lora_config)
+    model = get_peft_model(base_model, make_lora_config())
+    apply_last_k_gating(model)
 
 else:
     # Fresh start
     print("[Resume] No existing model artifacts; starting from base model")
     base_model = build_base_whisper(model_path)
-    lora_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        target_modules=["q_proj", "v_proj"],
-        lora_dropout=0.05,
-        bias="none"
-    )
-    model = get_peft_model(base_model, lora_config)
+    model = get_peft_model(base_model, make_lora_config())
+    apply_last_k_gating(model)
 
-# ---------------- Metrics ----------------
+# Optional: cap generation during eval/predict (works across HF versions)
+try:
+    gc = getattr(model, "generation_config", None)
+    if gc is not None:
+        if hasattr(gc, "max_new_tokens"):
+            gc.max_new_tokens = 225
+        elif hasattr(gc, "max_length"):
+            gc.max_length = 225
+except Exception:
+    pass
+
+# =========================
+# Metrics
+# =========================
 wer_metric = evaluate.load("wer")
-
 def compute_metrics(pred):
     pred_ids = pred.predictions
     label_ids = pred.label_ids
@@ -312,7 +365,9 @@ def compute_metrics(pred):
     wer = wer_metric.compute(predictions=pred_str, references=label_str)
     return {"wer": wer}
 
-# ---------------- Hourly Checkpoint Callback ----------------
+# =========================
+# Hourly Checkpoint Callback
+# =========================
 class HourlyCheckpointCallback(TrainerCallback):
     def __init__(self, save_dir, interval_seconds=3600, keep_last=2):
         self.save_dir = save_dir
@@ -349,54 +404,40 @@ class HourlyCheckpointCallback(TrainerCallback):
                     print(f"[HourlyCheckpoint] Removed old checkpoint {old}")
         return control
 
-# ---------------- TrainingArguments (version-flexible) ----------------
+# =========================
+# TrainingArguments (version-proof)
+# =========================
 def build_training_args():
     """
-    Try modern args first; if the installed transformers version
-    rejects them, progressively fall back to older-compatible flags.
+    No evaluation_strategy / evaluate_during_training to keep compatibility
+    with older transformers. We'll evaluate manually after training if needed.
     """
     base = dict(
         output_dir=OUTPUT_DIR,
         per_device_train_batch_size=4,
         gradient_accumulation_steps=4,
-        learning_rate=1e-4,
+        learning_rate=LEARNING_RATE,
         warmup_steps=200,
-        num_train_epochs=1,
+        num_train_epochs=NUM_EPOCHS,
         save_steps=1000,
-        eval_steps=1000,
+        eval_steps=1000,  # harmless if ignored
         logging_steps=100,
         save_total_limit=2,
-        predict_with_generate=True,
         fp16=torch.cuda.is_available(),
         push_to_hub=False,
         report_to=[],  # disable W&B etc.
     )
-
-    # Attempt 1: modern
-    kwargs = dict(base, evaluation_strategy="steps", generation_max_length=225)
+    # Try with a couple of modern-but-safe extras
     try:
-        return Seq2SeqTrainingArguments(**kwargs)
+        return Seq2SeqTrainingArguments(
+            **base,
+            predict_with_generate=True,
+            lr_scheduler_type="cosine",
+        )
     except TypeError:
         pass
-    # Attempt 2: older
-    kwargs = dict(base, generation_max_length=225, evaluate_during_training=True)
-    try:
-        return Seq2SeqTrainingArguments(**kwargs)
-    except TypeError:
-        pass
-    # Attempt 3: very old
-    kwargs = dict(base, evaluate_during_training=True)
-    try:
-        return Seq2SeqTrainingArguments(**kwargs)
-    except TypeError:
-        pass
-    kwargs = dict(base)
-    kwargs.pop("predict_with_generate", None)
-    try:
-        return Seq2SeqTrainingArguments(**kwargs)
-    except TypeError as e:
-        raise RuntimeError(f"Incompatible transformers version for provided TrainingArguments: {e}")
-
+    # Minimal fallback
+    return Seq2SeqTrainingArguments(**base)
 
 training_args = build_training_args()
 
@@ -426,15 +467,38 @@ except TypeError:
         callbacks=[hourly_callback]
     )
 
-print(f"Training on Common Voice v17 - Language: {LANGUAGE}")
-if resume_ckpt:
-    trainer.train(resume_from_checkpoint=resume_ckpt)
-else:
-    trainer.train()
+# =========================
+# Safe Resume Wrapper
+# =========================
+def train_with_safe_resume(trainer, resume_ckpt: str | None):
+    if not resume_ckpt:
+        return trainer.train()
+    try:
+        return trainer.train(resume_from_checkpoint=resume_ckpt)
+    except ValueError as e:
+        if "parameter group" in str(e).lower():
+            for fn in ("optimizer.pt", "scheduler.pt"):
+                fp = os.path.join(resume_ckpt, fn)
+                if os.path.exists(fp):
+                    os.remove(fp)
+            print("[Resume] Optimizer mismatch. Dropped optimizer/scheduler; resuming weights-only.")
+            return trainer.train(resume_from_checkpoint=resume_ckpt)
+        raise
 
-# ---------------- Merge & Save (single artifact) ----------------
-# Merge LoRA into the base so you can serve one model without adapters.
-# --- Final merge & clean export ---
+print(f"Training on Common Voice v17 - Language: {LANGUAGE}")
+resume_ckpt = latest_hf_checkpoint(OUTPUT_DIR) if os.path.exists(OUTPUT_DIR) else None
+train_with_safe_resume(trainer, resume_ckpt)
+
+# Optional manual eval (since we didn't pass evaluation_strategy)
+try:
+    metrics = trainer.evaluate()
+    print("[Eval] metrics:", metrics)
+except Exception as e:
+    print("[Eval] skipped:", e)
+
+# =========================
+# Merge & Save (single artifact)
+# =========================
 try:
     merged = trainer.model.merge_and_unload()  # folds LoRA into base weights
     merged.save_pretrained(
@@ -453,3 +517,4 @@ except Exception as e:
 
 processor.save_pretrained(OUTPUT_DIR)
 tokenizer.save_pretrained(OUTPUT_DIR)
+print("Done.")

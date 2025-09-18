@@ -315,10 +315,11 @@ if __name__ == "__main__":
 
     """
         python -m app.training.evaluation_mini \
-            --eval_dir tmp/models/whisper-medium-finetuned-merged \
+            --eval_dir tmp/models/whisper-medium-finetuned \
             --language bn \
             --task transcribe \
             --batch_size 8 --num_beams 1 --fp16
+            --split validation --limit 500
 
             
         python -m app.training.evaluation_mini \
@@ -327,6 +328,5 @@ if __name__ == "__main__":
             --language bn \
             --task transcribe \
             --batch_size 8 --num_beams 1 --fp16
-
-        python -m app.training.evaluation_mini --eval_dir ... --language bn --split validation --limit 500
+            --split validation --limit 500
     """

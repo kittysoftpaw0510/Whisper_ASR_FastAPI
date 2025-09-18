@@ -38,8 +38,8 @@ HF_DATASET = "mozilla-foundation/common_voice_17_0"
 TARGET_SR = 16000
 
 parameterConf = {
-    "medium":   {"lora_r": 8, "lora_alpha": 16, "lora_dropout": 0.05, "last_k_decoder_layers": 4, "learning_rate": 1e-3, "num_epochs": 2},
-    "large-v2": {"lora_r": 8, "lora_alpha": 32, "lora_dropout": 0.05, "last_k_decoder_layers": 2, "learning_rate": 7e-4, "num_epochs": 3},
+    "medium":   {"lora_r": 8, "lora_alpha": 16, "lora_dropout": 0.05, "last_k_decoder_layers": 4, "learning_rate": 1e-3, "num_epochs": 4},
+    "large-v2": {"lora_r": 8, "lora_alpha": 32, "lora_dropout": 0.05, "last_k_decoder_layers": 2, "learning_rate": 7e-4, "num_epochs": 5},
 }
 
 # LoRA knobs

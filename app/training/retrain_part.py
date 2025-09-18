@@ -443,8 +443,15 @@ def build_training_args():
     kwargs = dict(base, evaluate_during_training=True)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
+    except TypeError:
+        pass
+    kwargs = dict(base)
+    kwargs.pop("predict_with_generate", None)
+    try:
+        return Seq2SeqTrainingArguments(**kwargs)
     except TypeError as e:
         raise RuntimeError(f"Incompatible transformers version for provided TrainingArguments: {e}")
+
 
 training_args = build_training_args()
 hourly_callback = HourlyCheckpointCallback(save_dir=OUTPUT_DIR, interval_seconds=3600, keep_last=2)

@@ -372,36 +372,31 @@ def build_training_args():
         report_to=[],  # disable W&B etc.
     )
 
-    # Attempt 1: modern style
+    # Attempt 1: modern
     kwargs = dict(base, evaluation_strategy="steps", generation_max_length=225)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
     except TypeError:
         pass
-
-    # Attempt 2: remove evaluation_strategy, use evaluate_during_training=True (older)
+    # Attempt 2: older
     kwargs = dict(base, generation_max_length=225, evaluate_during_training=True)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
     except TypeError:
         pass
-
-    # Attempt 3: drop generation_max_length (very old)
+    # Attempt 3: very old
     kwargs = dict(base, evaluate_during_training=True)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
     except TypeError:
         pass
-
-    # Attempt 4: drop predict_with_generate too (ancient)
     kwargs = dict(base)
     kwargs.pop("predict_with_generate", None)
     try:
         return Seq2SeqTrainingArguments(**kwargs)
     except TypeError as e:
-        raise RuntimeError(
-            f"Incompatible transformers version for provided TrainingArguments: {e}"
-        )
+        raise RuntimeError(f"Incompatible transformers version for provided TrainingArguments: {e}")
+
 
 training_args = build_training_args()
 

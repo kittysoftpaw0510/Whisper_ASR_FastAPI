@@ -191,6 +191,9 @@ sudo ufw status
 nohup env CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium --port 8001 --tensor-parallel-size 1 > vllm_medium.log 2>&1 &
 nohup env CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2 --port 8002 --tensor-parallel-size 1 > vllm_large_v2.log 2>&1 &
 
+# nohup env CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium-finetuned --port 8003 --tensor-parallel-size 1 > vllm_medium.log 2>&1 &
+# nohup env CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2-finetuned --port 8004 --tensor-parallel-size 1 > vllm_large_v2.log 2>&1 &
+
 
 uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
 # nohup uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1 > uvicorn.log 2>&1 &

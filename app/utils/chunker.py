@@ -7,7 +7,7 @@ from pedalboard.io import AudioFile
 from whisperx.audio import SAMPLE_RATE, load_audio
 from whisperx.vads import Pyannote
 
-from library.services.app_utils import Annotation
+# from library.services.app_utils import Annotation
 
 
 class Chunker:
@@ -71,52 +71,52 @@ class Chunker:
                 if clean_after:
                     os.remove(chunk_filepath)
 
-    def chunk_by_annotation(self, audio_filepath: str, annotation: Annotation, batch_size=750, clean_after=True):
-        """Split audio file based on annotation regions.
+    # def chunk_by_annotation(self, audio_filepath: str, annotation: Annotation, batch_size=750, clean_after=True):
+    #     """Split audio file based on annotation regions.
 
-        Args:
-            audio_filepath (str): Path to the audio file.
-            annotation (Annotation): Annotation object with regions.
-            batch_size (int, optional): Number of chunks per batch. Defaults to 500.
-            clean_after (bool, optional): Delete chunks after processing. Defaults to True.
+    #     Args:
+    #         audio_filepath (str): Path to the audio file.
+    #         annotation (Annotation): Annotation object with regions.
+    #         batch_size (int, optional): Number of chunks per batch. Defaults to 500.
+    #         clean_after (bool, optional): Delete chunks after processing. Defaults to True.
 
-        Yields:
-            list: Batch of chunk information dictionaries.
-        """
-        with AudioFile(audio_filepath).resampled_to(16_000) as f:
-            total_frames = f.frames
-            sample_rate = f.samplerate
+    #     Yields:
+    #         list: Batch of chunk information dictionaries.
+    #     """
+    #     with AudioFile(audio_filepath).resampled_to(16_000) as f:
+    #         total_frames = f.frames
+    #         sample_rate = f.samplerate
 
-            batch = []
-            for i, a_region in enumerate(tqdm.tqdm(annotation["regions"])):
-                start_time = a_region["start"]
-                end_time = a_region["end"]
+    #         batch = []
+    #         for i, a_region in enumerate(tqdm.tqdm(annotation["regions"])):
+    #             start_time = a_region["start"]
+    #             end_time = a_region["end"]
 
-                start_frame = max(0, int(start_time * sample_rate))
-                end_frame = min(int(end_time * sample_rate), total_frames)
+    #             start_frame = max(0, int(start_time * sample_rate))
+    #             end_frame = min(int(end_time * sample_rate), total_frames)
 
-                if end_frame <= start_frame:
-                    continue
+    #             if end_frame <= start_frame:
+    #                 continue
 
-                chunk_filename = (
-                    f"{os.path.splitext(os.path.basename(audio_filepath))[0]}_{start_time:0.4f}_{end_time:0.4f}.mp3"
-                )
-                chunk_filename = os.path.join(self.temp_dir, chunk_filename)
+    #             chunk_filename = (
+    #                 f"{os.path.splitext(os.path.basename(audio_filepath))[0]}_{start_time:0.4f}_{end_time:0.4f}.mp3"
+    #             )
+    #             chunk_filename = os.path.join(self.temp_dir, chunk_filename)
 
-                f.seek(start_frame)
-                data = f.read(end_frame - start_frame)
+    #             f.seek(start_frame)
+    #             data = f.read(end_frame - start_frame)
 
-                with AudioFile(chunk_filename, "w", sample_rate, f.num_channels) as out_f:
-                    out_f.write(data)
+    #             with AudioFile(chunk_filename, "w", sample_rate, f.num_channels) as out_f:
+    #                 out_f.write(data)
 
-                batch.append({"chunk_file": chunk_filename, "chunk_id": i})
+    #             batch.append({"chunk_file": chunk_filename, "chunk_id": i})
 
-                if i % batch_size == (batch_size - 1) or i == (len(annotation["regions"]) - 1):
-                    yield batch
-                    if clean_after:
-                        for a_file in batch:
-                            os.remove(a_file["chunk_file"])
-                    batch = []
+    #             if i % batch_size == (batch_size - 1) or i == (len(annotation["regions"]) - 1):
+    #                 yield batch
+    #                 if clean_after:
+    #                     for a_file in batch:
+    #                         os.remove(a_file["chunk_file"])
+    #                 batch = []
 
     def vad_chunks(self, audio_filepath: str, chunk_size: int = 30, clean_after: bool = True):
         """Split audio using Voice Activity Detection (VAD).

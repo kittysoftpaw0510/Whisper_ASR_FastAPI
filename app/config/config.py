@@ -38,11 +38,11 @@ VLLM_CONFIG: Dict[str, VLLMModelConfig] = {
         vllm_server=VLLMServerConfig(port=8002, gpu_ids=[1])
     ),
     "medium-finetuned": VLLMModelConfig(
-        model_path=f"{MODEL_DIR}/whisper-medium-finetuned-merged",
+        model_path=f"{MODEL_DIR}/whisper-medium-finetuned",
         vllm_server=VLLMServerConfig(port=8003, gpu_ids=[0])
     ),
     "large-v2-finetuned": VLLMModelConfig(
-        model_path=f"{MODEL_DIR}/whisper-large-v2-finetuned-merged",
+        model_path=f"{MODEL_DIR}/whisper-large-v2-finetuned",
         vllm_server=VLLMServerConfig(port=8004, gpu_ids=[1])
     ),
 }

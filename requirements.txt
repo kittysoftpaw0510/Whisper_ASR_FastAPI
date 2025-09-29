@@ -60,3 +60,4 @@ numpy<=2.1
 pyarrow>=16.1.0,<18
 torchcodec
 whisperx
+evaluate

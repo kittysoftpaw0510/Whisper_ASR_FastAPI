@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Union, Optional
 
 from datasets import load_dataset, Audio, DatasetDict, load_from_disk
+from huggingface_hub.errors import GatedRepoError
+
 from transformers import (
     WhisperFeatureExtractor,
     WhisperTokenizer,
@@ -41,6 +43,8 @@ PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 MODEL_NAME = os.getenv("TRAINING_TARGET__MODEL_NAME", "large-v2")  # e.g. "medium", "large-v2"
 model_path = MODEL_PATHS[MODEL_NAME]
 OUTPUT_DIR = os.path.join(PERSISTENT_DIR, "models", f"whisper-{MODEL_NAME}-finetuned")
+
+HUGGINGFACE_TOKEN = os.getenv("HUGGINGFACE_TOKEN", "")
 
 TASK = os.getenv("TASK", "transcribe")      # "transcribe" or "translate"
 LANGUAGE = os.getenv("LANGUAGE", "bn")      # e.g., "bn"
@@ -83,7 +87,7 @@ TARGET_LORA_MODULES_WIDE = [
 TARGET_LORA_MODULES = TARGET_LORA_MODULES_WIDE if LORA_WIDE else TARGET_LORA_MODULES_NARROW
 
 
-GRAD_CHKPT = os.getenv("GRAD_CHKPT", "0") == "1"
+GRAD_CHKPT = os.getenv("GRAD_CHKPT", "1") == "1"
 HOURLY_CKPT = os.getenv("HOURLY_CKPT", "1") == "1"
 GEN_MAX_NEW_TOKENS = int(os.getenv("GEN_MAX_NEW_TOKENS", "225"))
 EVAL_STEPS_DEFAULT = int(os.getenv("EVAL_STEPS", "500"))
@@ -154,7 +158,18 @@ def build_or_load_preprocessed_dataset():
         return load_from_disk(DATASET_CACHE_DIR)
 
     print(f"Loading Common Voice v17 for language: {LANGUAGE}")
-    raw_ds = load_dataset(HF_DATASET, LANGUAGE)
+    # raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN)
+    try:
+        try:
+            raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN)
+        except TypeError:
+            raw_ds = load_dataset(HF_DATASET, LANGUAGE, use_auth_token=HUGGINGFACE_TOKEN)
+    except GatedRepoError as e:
+        raise SystemExit(
+            "Access to Common Voice v17 is gated. "
+            "1) Accept the dataset terms on HF, and "
+            "2) set HF_TOKEN (a read token) in the environment."
+        ) from e
 
     # cleanup without decoding
     raw_ds = raw_ds.cast_column("audio", Audio(decode=False))
@@ -192,8 +207,12 @@ def build_or_load_preprocessed_dataset():
         arr = np.asarray(audio["array"])
         sr = int(audio["sampling_rate"])
         arr16k = _mono_and_resample(arr, sr, TARGET_SR)
+
         batch["input_features"] = feature_extractor(arr16k, sampling_rate=TARGET_SR).input_features[0]
-        batch["labels"] = tokenizer(batch["sentence"]).__dict__["input_ids"]  # fast path via __call__
+
+        # IMPORTANT: don't use __dict__; also avoid adding special tokens here
+        tok = tokenizer(batch["sentence"], add_special_tokens=False)
+        batch["labels"] = tok["input_ids"]  # or: tok.input_ids
         return batch
 
     num_proc = min(8, os.cpu_count() or 1)

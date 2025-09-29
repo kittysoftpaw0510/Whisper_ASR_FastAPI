@@ -84,9 +84,9 @@ shobdo-cli = "app.cli:main"
 shobdo-prepare = "app.prepare:main"
 
 [project.urls]
-Homepage = "https://gitlab.com/speechmatic.ai/api.shobdo.ai"
-Documentation = "https://gitlab.com/speechmatic.ai/api.shobdo.ai/-/tree/main/docs"
-Repository = "https://gitlab.com/speechmatic.ai/api.shobdo.ai.git"
+Homepage = "https://gitlab.com/shobdo.ai/api.shobdo.ai"
+Documentation = "https://gitlab.com/shobdo.ai/api.shobdo.ai/-/tree/main/docs"
+Repository = "https://gitlab.com/shobdo.ai/api.shobdo.ai.git"
 
 [tool.setuptools.packages.find]
 where = ["."]

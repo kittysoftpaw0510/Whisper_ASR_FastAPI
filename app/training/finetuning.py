@@ -61,8 +61,8 @@ DATASET_CACHE_DIR = os.path.join(
 )
 
 CONF = {
-    "medium":   {"lora_r": 16, "lora_alpha": 32,  "lora_dropout": 0.1, "last_k": 8, "lr": 2e-4, "epochs": 3},
-    "large-v2": {"lora_r": 32, "lora_alpha": 64,  "lora_dropout": 0.1, "last_k": 8, "lr": 1e-4, "epochs": 2},
+    "medium":   {"lora_r": 16, "lora_alpha": 32,  "lora_dropout": 0.1, "last_k": 8, "lr": 2e-4, "epochs": 6},
+    "large-v2": {"lora_r": 32, "lora_alpha": 64,  "lora_dropout": 0.1, "last_k": 8, "lr": 1e-4, "epochs": 5},
 }
 C = CONF[MODEL_NAME]
 LORA_R = C["lora_r"]
@@ -292,13 +292,16 @@ def find_latest_resume_path(base_dir: str) -> Optional[str]:
 
 def build_base_whisper():
     m = WhisperForConditionalGeneration.from_pretrained(model_path)
-    m.config.forced_decoder_ids = None
-    m.config.suppress_tokens = []
     m.config.pad_token_id = tokenizer.pad_token_id
+    m.config.eos_token_id = tokenizer.eos_token_id 
     try:
         m.generation_config.pad_token_id = tokenizer.pad_token_id
+        m.generation_config.eos_token_id = tokenizer.eos_token_id
+        m.generation_config.suppress_tokens = processor.get_suppress_tokens()
     except Exception:
         pass
+    if GRAD_CHKPT:
+        m.gradient_checkpointing_enable()
     # important for training speed/stability
     m.config.use_cache = False
     return m
@@ -317,6 +320,10 @@ elif resume_path and is_merged_full_model(resume_path):
     model.config.pad_token_id = tokenizer.pad_token_id
     try:
         model.generation_config.pad_token_id = tokenizer.pad_token_id
+        model.generation_config.suppress_tokens = processor.get_suppress_tokens()
+        model.generation_config.forced_decoder_ids = processor.get_decoder_prompt_ids(
+            language=LANGUAGE, task=TASK
+        )
     except Exception:
         pass
     model.config.use_cache = False
@@ -331,6 +338,17 @@ else:
         bias="none",
     )
     model = get_peft_model(model, lora_config)
+
+    if GRAD_CHKPT:
+        try:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        except TypeError:
+            # Older Transformers/PyTorch don’t support this kwarg.
+            # In that case, either upgrade (recommended) or keep GRAD_CHKPT=0.
+            model.gradient_checkpointing_enable()
+            print("[warn] Non-reentrant checkpointing not supported by your stack.")
 
 # ---------- Metrics ----------
 wer_metric = evaluate.load("wer")
@@ -372,14 +390,20 @@ class HourlyCheckpointCallback(TrainerCallback):
     def on_step_end(self, args, state, control, **kwargs):
         if not self.enabled:
             return control
+        
+        # 🎯 FIX: Check if this process is Rank 0 (the master process)
+        is_main_process = (args.local_rank == 0 or args.local_rank == -1)
+
         now = time.time()
-        if now - self.last_save_time >= self.interval:
+        if is_main_process and now - self.last_save_time >= self.interval:
+            # The rest of your saving logic moves here
             checkpoint_dir = f"{self.save_dir}/hourly-{int(state.global_step)}"
             model_ref = kwargs.get("model", None)
             if model_ref is None and hasattr(self, "trainer") and hasattr(self.trainer, "model"):
                 model_ref = self.trainer.model
             if model_ref is not None:
-                model_ref.save_pretrained(checkpoint_dir)
+                # Use save_pretrained() which will save the Lora adapter config/weights
+                model_ref.save_pretrained(checkpoint_dir) 
                 tokenizer.save_pretrained(checkpoint_dir)
                 processor.save_pretrained(checkpoint_dir)
                 print(f"\n[HourlyCheckpoint] Saved at step {state.global_step} → {checkpoint_dir}")
@@ -429,7 +453,19 @@ class SamplePredsCallback(TrainerCallback):
         device = next(base_model.parameters()).device
         with torch.no_grad():
             feats = batch["input_features"].to(device)
-            gen_ids = base_model.generate(input_features=feats, max_new_tokens=GEN_MAX_NEW_TOKENS, use_cache=False)
+            forced_decoder_ids = processor.get_decoder_prompt_ids(
+                language=tokenizer.language, task=TASK
+            )
+            gen_ids = base_model.generate(
+                input_features=feats,
+                max_new_tokens=GEN_MAX_NEW_TOKENS,
+                use_cache=False,
+                pad_token_id=tokenizer.pad_token_id,
+                eos_token_id=tokenizer.eos_token_id,
+                suppress_tokens=processor.get_suppress_tokens(),
+                forced_decoder_ids=forced_decoder_ids,
+            )
+
         hyps = self.tokenizer.batch_decode(gen_ids, skip_special_tokens=True)
         header = f"\n[EvalSamples @ step {int(state.global_step)}]"
         print(header)
@@ -505,7 +541,13 @@ def build_training_args():
     maybe('report_to', [])
     maybe('push_to_hub', False)
     maybe('save_total_limit', 3)
+    
     maybe('gradient_checkpointing', GRAD_CHKPT)
+    maybe('ddp_find_unused_parameters', False)
+    maybe('ddp_static_graph', True)
+    maybe('gradient_checkpointing_kwargs', {"use_reentrant": False})
+    
+
 
     if 'evaluation_strategy' in params and 'save_strategy' in params:
         kw['evaluation_strategy'] = 'steps'
@@ -603,17 +645,36 @@ else:
     trainer.train()
 
 # ---------- Save / Merge ----------
-try:
-    if isinstance(trainer.model, PeftModel):
-        merged = trainer.model.merge_and_unload()
-        merged.save_pretrained(OUTPUT_DIR)
-        print(f"Merged model saved at {OUTPUT_DIR}")
-    else:
-        trainer.model.save_pretrained(OUTPUT_DIR)
-        print(f"Full model saved at {OUTPUT_DIR}")
-except Exception as e:
-    print(f"Merge failed ({type(e).__name__}: {e}). Saving current model instead.")
-    trainer.model.save_pretrained(OUTPUT_DIR)
+# try:
+#     if isinstance(trainer.model, PeftModel):
+#         merged = trainer.model.merge_and_unload()
+#         merged.save_pretrained(OUTPUT_DIR)
+#         print(f"Merged model saved at {OUTPUT_DIR}")
+#     else:
+#         trainer.model.save_pretrained(OUTPUT_DIR)
+#         print(f"Full model saved at {OUTPUT_DIR}")
+# except Exception as e:
+#     print(f"Merge failed ({type(e).__name__}: {e}). Saving current model instead.")
+#     trainer.model.save_pretrained(OUTPUT_DIR)
+# tokenizer.save_pretrained(OUTPUT_DIR)
+# processor.save_pretrained(OUTPUT_DIR)
 
-tokenizer.save_pretrained(OUTPUT_DIR)
-processor.save_pretrained(OUTPUT_DIR)
+# New logic to be applied to your final save block
+
+if training_args.local_rank == 0 or training_args.local_rank == -1: # -1 means single GPU/CPU
+    try:
+        if isinstance(trainer.model, PeftModel):
+            merged = trainer.model.merge_and_unload()
+            merged.save_pretrained(OUTPUT_DIR)
+            print(f"Merged model saved at {OUTPUT_DIR}")
+        else:
+            trainer.model.save_pretrained(OUTPUT_DIR)
+            print(f"Full model saved at {OUTPUT_DIR}")
+        
+        # Save tokenizer and processor only on rank 0
+        tokenizer.save_pretrained(OUTPUT_DIR)
+        processor.save_pretrained(OUTPUT_DIR)
+
+    except Exception as e:
+        print(f"Merge failed ({type(e).__name__}: {e}). Saving current model instead.")
+        trainer.model.save_pretrained(OUTPUT_DIR)

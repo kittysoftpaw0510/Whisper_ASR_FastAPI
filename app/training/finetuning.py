@@ -459,7 +459,7 @@ class SamplePredsCallback(TrainerCallback):
             gen_ids = base_model.generate(
                 input_features=feats,
                 max_new_tokens=GEN_MAX_NEW_TOKENS,
-                use_cache=False,
+                use_cache=True,
                 pad_token_id=tokenizer.pad_token_id,
                 eos_token_id=tokenizer.eos_token_id,
                 suppress_tokens=processor.get_suppress_tokens(),

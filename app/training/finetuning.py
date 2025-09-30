@@ -161,9 +161,9 @@ def build_or_load_preprocessed_dataset():
     # raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN)
     try:
         try:
-            raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN)
+            raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN, trust_remote_code=True)
         except TypeError:
-            raw_ds = load_dataset(HF_DATASET, LANGUAGE, use_auth_token=HUGGINGFACE_TOKEN)
+            raw_ds = load_dataset(HF_DATASET, LANGUAGE, use_auth_token=HUGGINGFACE_TOKEN, trust_remote_code=True)
     except GatedRepoError as e:
         raise SystemExit(
             "Access to Common Voice v17 is gated. "

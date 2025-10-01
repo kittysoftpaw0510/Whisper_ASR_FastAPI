@@ -2,12 +2,13 @@
 # -*- coding: utf-8 -*-
 
 # Whisper LoRA finetuning with:
-# - Dataset preprocessing cache (load_from_disk/save_to_disk)
+# - Dataset preprocessing cache (load_from_disk/save_to_disk) [DDP-safe]
 # - Whisper-safe Trainer (no processing_class; whitelist inputs)
 # - Auto-resume from latest checkpoint or merged full model
 # - REF/HYP printing during eval
 # - WER & CER metrics
 # - FIXED: prevent stray `input_ids` from reaching Whisper.forward
+# - DDP: rank-0-only dataset build + sentinel, other ranks wait & load
 
 import os
 import re
@@ -59,10 +60,11 @@ SAMPLE_EVERY_N_EVAL = int(os.getenv("SAMPLE_EVERY_N_EVAL", "2"))
 DATASET_CACHE_DIR = os.path.join(
     PERSISTENT_DIR, "datasets", f"cv17-{LANGUAGE}-{TARGET_SR}-{MODEL_NAME}"
 )
+DATASET_READY_SENTINEL = os.path.join(DATASET_CACHE_DIR, "_READY")
 
 CONF = {
-    "medium":   {"lora_r": 16, "lora_alpha": 32,  "lora_dropout": 0.1, "last_k": 8, "lr": 2e-4, "epochs": 6},
-    "large-v2": {"lora_r": 32, "lora_alpha": 64,  "lora_dropout": 0.1, "last_k": 8, "lr": 1e-4, "epochs": 5},
+    "medium":   {"lora_r": 16, "lora_alpha": 32,  "lora_dropout": 0.1, "last_k": 8, "lr": 1e-4, "epochs": 6},
+    "large-v2": {"lora_r": 32, "lora_alpha": 64,  "lora_dropout": 0.1, "last_k": 8, "lr": 5e-5, "epochs": 5},
 }
 C = CONF[MODEL_NAME]
 LORA_R = C["lora_r"]
@@ -86,16 +88,49 @@ TARGET_LORA_MODULES_WIDE = [
 
 TARGET_LORA_MODULES = TARGET_LORA_MODULES_WIDE if LORA_WIDE else TARGET_LORA_MODULES_NARROW
 
-
 GRAD_CHKPT = os.getenv("GRAD_CHKPT", "1") == "1"
 HOURLY_CKPT = os.getenv("HOURLY_CKPT", "1") == "1"
-GEN_MAX_NEW_TOKENS = int(os.getenv("GEN_MAX_NEW_TOKENS", "225"))
+GEN_MAX_NEW_TOKENS = int(os.getenv("GEN_MAX_NEW_TOKENS", "80"))
 EVAL_STEPS_DEFAULT = int(os.getenv("EVAL_STEPS", "500"))
 SAVE_STEPS_DEFAULT = int(os.getenv("SAVE_STEPS", "500"))
 PREDICT_WITH_GENERATE = os.getenv("PREDICT_WITH_GENERATE", "1") == "1"
 
-
 NUM_CPU = max(1, os.cpu_count() or 1)
+
+# ---------- DDP helpers ----------
+def _ddp_is_initialized():
+    return torch.distributed.is_available() and torch.distributed.is_initialized()
+
+def _rank() -> int:
+    if _ddp_is_initialized():
+        try:
+            return torch.distributed.get_rank()
+        except Exception:
+            pass
+    # Fall back to HF/Trainer env (set by torchrun)
+    try:
+        return int(os.environ.get("RANK", os.environ.get("LOCAL_RANK", "-1")))
+    except Exception:
+        return -1
+
+def _is_main_process() -> bool:
+    r = _rank()
+    return (r == 0) or (r == -1)
+
+def _world_size() -> int:
+    if _ddp_is_initialized():
+        try:
+            return torch.distributed.get_world_size()
+        except Exception:
+            pass
+    try:
+        return int(os.environ.get("WORLD_SIZE", "1"))
+    except Exception:
+        return 1
+
+def _barrier():
+    if _ddp_is_initialized():
+        torch.distributed.barrier()
 
 # ---------- Helpers ----------
 def clean_text(text: str) -> str:
@@ -151,14 +186,37 @@ def _mono_and_resample(arr: np.ndarray, sr: int, target_sr: int) -> np.ndarray:
     y_mono = _mix_to_mono(y_fc)
     return y_mono
 
-# ---------- Data: build or load cached ----------
+# ---------- Data: build or load cached (DDP-safe) ----------
+def _wait_for_ready_sentinel(path: str, timeout_s: int = 3600):
+    start = time.time()
+    while not os.path.exists(path):
+        time.sleep(1.0)
+        if timeout_s and (time.time() - start) > timeout_s:
+            raise TimeoutError(f"Timed out waiting for dataset sentinel: {path}")
+
 def build_or_load_preprocessed_dataset():
-    if os.path.exists(DATASET_CACHE_DIR):
+    # If cache folder exists but sentinel not present yet, non-main ranks should wait.
+    if os.path.exists(DATASET_CACHE_DIR) and not os.path.exists(DATASET_READY_SENTINEL):
+        if not _is_main_process():
+            print(f"[Data][DDP] Cache directory found but not ready; waiting for sentinel at {DATASET_READY_SENTINEL} ...")
+            _wait_for_ready_sentinel(DATASET_READY_SENTINEL)
+            print(f"[Data][DDP] Sentinel detected; loading from {DATASET_CACHE_DIR}")
+            return load_from_disk(DATASET_CACHE_DIR)
+
+    # If cache is fully ready, everyone loads.
+    if os.path.exists(DATASET_READY_SENTINEL):
         print(f"[Data] Loaded preprocessed dataset from cache: {DATASET_CACHE_DIR}")
         return load_from_disk(DATASET_CACHE_DIR)
 
+    # DDP: only main process builds & writes, others wait.
+    if not _is_main_process():
+        print("[Data][DDP] Waiting for rank 0 to build dataset cache...")
+        _wait_for_ready_sentinel(DATASET_READY_SENTINEL)
+        print(f"[Data][DDP] Cache ready; loading from {DATASET_CACHE_DIR}")
+        return load_from_disk(DATASET_CACHE_DIR)
+
+    # ---------- Rank 0: build ----------
     print(f"Loading Common Voice v17 for language: {LANGUAGE}")
-    # raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN)
     try:
         try:
             raw_ds = load_dataset(HF_DATASET, LANGUAGE, token=HUGGINGFACE_TOKEN, trust_remote_code=True)
@@ -168,7 +226,7 @@ def build_or_load_preprocessed_dataset():
         raise SystemExit(
             "Access to Common Voice v17 is gated. "
             "1) Accept the dataset terms on HF, and "
-            "2) set HF_TOKEN (a read token) in the environment."
+            "2) set HUGGINGFACE_TOKEN (a read token) in the environment."
         ) from e
 
     # cleanup without decoding
@@ -180,6 +238,7 @@ def build_or_load_preprocessed_dataset():
             lambda ex: ex.get("sentence") is not None and ex["sentence"].strip() != ""
         )
         raw_ds[split] = raw_ds[split].map(lambda ex: {"sentence": clean_text(ex["sentence"])})
+
         present = [c for c in cols_to_keep if c in raw_ds[split].column_names]
         raw_ds[split] = raw_ds[split].remove_columns([c for c in raw_ds[split].column_names if c not in present])
 
@@ -209,13 +268,17 @@ def build_or_load_preprocessed_dataset():
         arr16k = _mono_and_resample(arr, sr, TARGET_SR)
 
         batch["input_features"] = feature_extractor(arr16k, sampling_rate=TARGET_SR).input_features[0]
-
         # IMPORTANT: don't use __dict__; also avoid adding special tokens here
         tok = tokenizer(batch["sentence"], add_special_tokens=False)
-        batch["labels"] = tok["input_ids"]  # or: tok.input_ids
+        ids = tok["input_ids"] + [tokenizer.eos_token_id]
+        batch["labels"] = ids
         return batch
 
-    num_proc = min(8, os.cpu_count() or 1)
+    # Scale preprocessing workers per rank to avoid CPU oversubscription
+    num_proc_total = os.cpu_count() or 1
+    num_proc = max(1, num_proc_total // max(1, _world_size()))
+    num_proc = min(8, num_proc)
+
     dataset = dataset.map(
         prepare_batch,
         remove_columns=dataset["train"].column_names,
@@ -224,7 +287,14 @@ def build_or_load_preprocessed_dataset():
 
     os.makedirs(os.path.dirname(DATASET_CACHE_DIR), exist_ok=True)
     dataset.save_to_disk(DATASET_CACHE_DIR)
-    print(f"[Data] Saved preprocessed dataset to {DATASET_CACHE_DIR}")
+    # Write sentinel last to signal completion atomically
+    with open(DATASET_READY_SENTINEL, "w", encoding="utf-8") as f:
+        f.write("ready\n")
+    print(f"[Data] Saved preprocessed dataset to {DATASET_CACHE_DIR} (ready)")
+
+    # Optional barrier if DDP already initialized at this point
+    _barrier()
+
     return dataset
 
 dataset = build_or_load_preprocessed_dataset()
@@ -293,7 +363,7 @@ def find_latest_resume_path(base_dir: str) -> Optional[str]:
 def build_base_whisper():
     m = WhisperForConditionalGeneration.from_pretrained(model_path)
     m.config.pad_token_id = tokenizer.pad_token_id
-    m.config.eos_token_id = tokenizer.eos_token_id 
+    m.config.eos_token_id = tokenizer.eos_token_id
     try:
         m.generation_config.pad_token_id = tokenizer.pad_token_id
         m.generation_config.eos_token_id = tokenizer.eos_token_id
@@ -318,8 +388,10 @@ elif resume_path and is_merged_full_model(resume_path):
     print(f"[Resume] Merged full model at {resume_path} (continuing full-model finetune).")
     model = WhisperForConditionalGeneration.from_pretrained(resume_path)
     model.config.pad_token_id = tokenizer.pad_token_id
+    model.config.eos_token_id = tokenizer.eos_token_id
     try:
         model.generation_config.pad_token_id = tokenizer.pad_token_id
+        model.generation_config.eos_token_id = tokenizer.eos_token_id
         model.generation_config.suppress_tokens = processor.get_suppress_tokens()
         model.generation_config.forced_decoder_ids = processor.get_decoder_prompt_ids(
             language=LANGUAGE, task=TASK
@@ -390,20 +462,17 @@ class HourlyCheckpointCallback(TrainerCallback):
     def on_step_end(self, args, state, control, **kwargs):
         if not self.enabled:
             return control
-        
-        # 🎯 FIX: Check if this process is Rank 0 (the master process)
-        is_main_process = (args.local_rank == 0 or args.local_rank == -1)
 
+        # Rank 0 only
+        is_main_process = (getattr(args, "local_rank", -1) in (0, -1))
         now = time.time()
         if is_main_process and now - self.last_save_time >= self.interval:
-            # The rest of your saving logic moves here
             checkpoint_dir = f"{self.save_dir}/hourly-{int(state.global_step)}"
             model_ref = kwargs.get("model", None)
             if model_ref is None and hasattr(self, "trainer") and hasattr(self.trainer, "model"):
                 model_ref = self.trainer.model
             if model_ref is not None:
-                # Use save_pretrained() which will save the Lora adapter config/weights
-                model_ref.save_pretrained(checkpoint_dir) 
+                model_ref.save_pretrained(checkpoint_dir)
                 tokenizer.save_pretrained(checkpoint_dir)
                 processor.save_pretrained(checkpoint_dir)
                 print(f"\n[HourlyCheckpoint] Saved at step {state.global_step} → {checkpoint_dir}")
@@ -459,6 +528,9 @@ class SamplePredsCallback(TrainerCallback):
             gen_ids = base_model.generate(
                 input_features=feats,
                 max_new_tokens=GEN_MAX_NEW_TOKENS,
+                repetition_penalty=1.05,
+                length_penalty=0.8,
+                no_repeat_ngram_size=3,
                 use_cache=True,
                 pad_token_id=tokenizer.pad_token_id,
                 eos_token_id=tokenizer.eos_token_id,
@@ -504,8 +576,8 @@ def build_training_args():
     EVAL_STEPS = EVAL_STEPS_DEFAULT
     base_common = dict(
         output_dir=OUTPUT_DIR,
-        per_device_train_batch_size=int(os.getenv("BATCH", "2")),
-        gradient_accumulation_steps=int(os.getenv("GRAD_ACC", "4")),
+        per_device_train_batch_size=int(os.getenv("BATCH", "4")),
+        gradient_accumulation_steps=int(os.getenv("GRAD_ACC", "2")),
         learning_rate=LEARNING_RATE,
         num_train_epochs=NUM_EPOCHS,
         logging_steps=50,
@@ -533,7 +605,7 @@ def build_training_args():
     maybe('dataloader_prefetch_factor', int(os.getenv("DL_PREFETCH", "2")))
 
     maybe('lr_scheduler_type', 'cosine')
-    maybe('warmup_ratio', 0.04)
+    maybe('warmup_ratio', 0.1)
     maybe('label_smoothing_factor', 0.05)
     maybe('predict_with_generate', PREDICT_WITH_GENERATE)
     maybe('generation_max_length', GEN_MAX_NEW_TOKENS)
@@ -541,13 +613,12 @@ def build_training_args():
     maybe('report_to', [])
     maybe('push_to_hub', False)
     maybe('save_total_limit', 3)
-    
+
     maybe('gradient_checkpointing', GRAD_CHKPT)
     maybe('ddp_find_unused_parameters', False)
     maybe('ddp_static_graph', True)
     maybe('gradient_checkpointing_kwargs', {"use_reentrant": False})
-    
-
+    maybe('no_repeat_ngram_size', 3)
 
     if 'evaluation_strategy' in params and 'save_strategy' in params:
         kw['evaluation_strategy'] = 'steps'
@@ -571,11 +642,9 @@ class WhisperTrainer(Seq2SeqTrainer):
     def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
         labels = inputs.get("labels")
         input_features = inputs.get("input_features")
-
         outputs = model(input_features=input_features, labels=labels)
         loss = outputs.loss
         return (loss, outputs) if return_outputs else loss
-
 
 # ---------- Build Trainer (NO processing_class / tokenizer) ----------
 trainer_init_params = set(inspect.signature(WhisperTrainer.__init__).parameters)
@@ -634,7 +703,6 @@ def latest_checkpoint(dir_):
             return p
     return None
 
-
 resume_ckpt = latest_checkpoint(OUTPUT_DIR) if os.path.exists(OUTPUT_DIR) else None
 
 if resume_ckpt:
@@ -645,23 +713,9 @@ else:
     trainer.train()
 
 # ---------- Save / Merge ----------
-# try:
-#     if isinstance(trainer.model, PeftModel):
-#         merged = trainer.model.merge_and_unload()
-#         merged.save_pretrained(OUTPUT_DIR)
-#         print(f"Merged model saved at {OUTPUT_DIR}")
-#     else:
-#         trainer.model.save_pretrained(OUTPUT_DIR)
-#         print(f"Full model saved at {OUTPUT_DIR}")
-# except Exception as e:
-#     print(f"Merge failed ({type(e).__name__}: {e}). Saving current model instead.")
-#     trainer.model.save_pretrained(OUTPUT_DIR)
-# tokenizer.save_pretrained(OUTPUT_DIR)
-# processor.save_pretrained(OUTPUT_DIR)
-
-# New logic to be applied to your final save block
-
-if training_args.local_rank == 0 or training_args.local_rank == -1: # -1 means single GPU/CPU
+# Save only on rank 0 (or single-process)
+is_rank0_for_save = (getattr(training_args, "local_rank", -1) in (0, -1))
+if is_rank0_for_save:
     try:
         if isinstance(trainer.model, PeftModel):
             merged = trainer.model.merge_and_unload()
@@ -670,8 +724,7 @@ if training_args.local_rank == 0 or training_args.local_rank == -1: # -1 means s
         else:
             trainer.model.save_pretrained(OUTPUT_DIR)
             print(f"Full model saved at {OUTPUT_DIR}")
-        
-        # Save tokenizer and processor only on rank 0
+
         tokenizer.save_pretrained(OUTPUT_DIR)
         processor.save_pretrained(OUTPUT_DIR)
 

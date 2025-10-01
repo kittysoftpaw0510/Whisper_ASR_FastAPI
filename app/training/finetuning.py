@@ -1,5 +1,4 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
+# app/training/finetuning.py
 
 # Whisper LoRA finetuning with:
 # - Dataset preprocessing cache (load_from_disk/save_to_disk) [DDP-safe]

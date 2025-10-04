@@ -1,14 +1,43 @@
-# api.shobdo.ai
+# 🎤 Shobdo.ai - Audio Transcription API
 
-This is FastAPI server for Whisper model with vLLM.
+Advanced AI-powered audio transcription service using Whisper models with vLLM optimization. Convert your audio files to text with high accuracy and speed.
 
-## Requirements
+## 📚 Documentation
+
+- **[📖 User Guide](docs/USER_GUIDE.md)** - Easy-to-follow guide for non-technical users
+- **[🔧 API Documentation](docs/API_DOCUMENTATION.md)** - Complete API reference with examples
+- **[🚀 Deployment Guide](docs/DEPLOYMENT_GUIDE.md)** - Server setup and deployment instructions
+- **[⚡ Quick Reference](docs/QUICK_REFERENCE.md)** - Essential commands and endpoints
+
+## ✨ Features
+
+- **Multiple Whisper Models**: tiny, small, medium, large, large-v2
+- **50+ Languages**: English, Spanish, French, German, Hindi, Bengali, and more
+- **Credit-Based Billing**: Pay only for what you use
+- **Stripe Integration**: Secure payment processing
+- **Rate Limiting**: Built-in protection and fair usage
+- **High Performance**: vLLM optimization for GPU acceleration
+- **RESTful API**: Easy integration with any application
+
+## 🚀 Quick Start
+
+### For Users (API Consumers)
+1. **Read the [User Guide](docs/USER_GUIDE.md)** - Everything you need to know
+2. **Check [API Documentation](docs/API_DOCUMENTATION.md)** - Technical details
+3. **Use [Quick Reference](docs/QUICK_REFERENCE.md)** - Essential commands
+
+### For Developers (API Deployment)
+1. **Follow [Deployment Guide](docs/DEPLOYMENT_GUIDE.md)** - Complete setup instructions
+2. **Use Docker** for easiest deployment
+3. **Configure environment** variables properly
+
+## 💻 System Requirements
 
 - Python 3.10+
-- FastAPI
-- Uvicorn
-- NVDIA GPU (2x GPU 24GB+) (For deployment)
+- FastAPI & Uvicorn
+- NVIDIA GPU (2x GPU 24GB+) for production
 - CUDA 12.x
+- MySQL 8.0+
 
 ## Project Structure
 .
@@ -46,30 +75,70 @@ This is FastAPI server for Whisper model with vLLM.
 └── test
     └── test_client.py
 
-## 👩‍⚕️Development
+## 🛠️ Development Setup
 
-1. Install MySQL Server
-Maybe you can install xampp or other mysql server for local development
+**For detailed instructions, see [Deployment Guide](docs/DEPLOYMENT_GUIDE.md)**
 
-2. Clone the repository
+### Quick Development Setup:
+
+1. **Install MySQL Server**
+   ```bash
+   # Ubuntu/Debian
+   sudo apt install mysql-server
+
+   # macOS
+   brew install mysql
+   ```
+
+2. **Clone Repository**
+   ```bash
+   git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
+   cd api.shobdo.ai
+   ```
+
+3. **Setup Environment**
+   ```bash
+   # Create virtual environment
+   python3.10 -m venv .venv
+   source .venv/bin/activate  # Linux/Mac
+   # .venv\Scripts\activate   # Windows
+
+   # Install dependencies
+   pip install -r requirements.txt
+   ```
+
+4. **Configure Database**
+   ```bash
+   # Copy environment template
+   cp .env.example .env
+   # Edit .env with your database settings
+   ```
+
+5. **Run Development Server**
+   ```bash
+   uvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
+   ```
+
+## 🚀 Production Deployment
+
+**⚠️ For complete deployment instructions, see [Deployment Guide](docs/DEPLOYMENT_GUIDE.md)**
+
+### 🐳 Docker Deployment (Recommended)
+
 ```bash
+# Clone and configure
 git clone https://gitlab.com/shobdo.ai/api.shobdo.ai.git
+cd api.shobdo.ai
+cp .env.example .env
+# Edit .env with your settings
+
+# Deploy with Docker
+docker compose up -d
 ```
 
-3. Install dependencies
-```bash
-pip install -r requirements.txt
-```
+### 🖥️ Manual Deployment with Vast.ai
 
-3. Run the server
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 3751 --reload
-```
-
-## 🚀Deployment
-### 🚀Deployment with Vast.ai instance
-
-- You can use vast_install.sh for one-click deployment.
+You can use `vast_install.sh` for one-click deployment on Vast.ai instances.
 
 1. Install MySQL Server
 ```bash
@@ -122,6 +191,9 @@ sudo ufw status
 nohup env CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium --port 8001 --tensor-parallel-size 1 > vllm_medium.log 2>&1 &
 nohup env CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2 --port 8002 --tensor-parallel-size 1 > vllm_large_v2.log 2>&1 &
 
+# nohup env CUDA_VISIBLE_DEVICES=0 vllm serve tmp/models/whisper-medium-finetuned --port 8003 --tensor-parallel-size 1 > vllm_medium.log 2>&1 &
+# nohup env CUDA_VISIBLE_DEVICES=1 vllm serve tmp/models/whisper-large-v2-finetuned --port 8004 --tensor-parallel-size 1 > vllm_large_v2.log 2>&1 &
+
 
 uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1
 # nohup uvicorn app.main:app --host 0.0.0.0 --port 3751 --workers 1 > uvicorn.log 2>&1 &
@@ -155,26 +227,81 @@ docker compose up -d
 docker compose down
 ```
 
-## 👌Test
-### Curl Script
+## 🧪 Testing
+
+### Quick API Test
 ```bash
-curl -X POST http://<Target URL>:<Port>/auth/token -H "Content-Type: application/json" -d '{"username": "testuser", "password": "testpassword"}'
-curl -X GET http://<Target URL>:<Port>/whisper/status -H "Authorization: Bearer <token>"
+# Get access token
+curl -X POST "http://localhost:3751/auth/token" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "username=testuser&password=testpassword"
+
+# Check API status
+curl -X GET "http://localhost:3751/whisper/status" \
+  -H "Authorization: Bearer <your_token>"
+
+# Test transcription
+curl -X POST "http://localhost:3751/whisper/transcribe" \
+  -H "Authorization: Bearer <your_token>" \
+  -F "file=@test_audio.wav" \
+  -F "model_size=tiny"
 ```
 
-### Python Script
-1. Install requirements
+### Automated Testing
 ```bash
+# Install test dependencies
 pip install -r requirements-test.txt
-```
 
-2. Prepare test audio file(.wav)
-- Copy audio file to `test/audio/`
-- Edit test_client.py
-    AUDIO_FILES and Base URL
+# Prepare test files
+# Copy audio files to test/audio/
+# Edit test_client.py with your settings
 
-3. Run tests
-```bash
+# Run tests
 cd test
 python test_client.py
 ```
+
+## 📊 API Usage Examples
+
+See [API Documentation](docs/API_DOCUMENTATION.md) for complete examples including:
+- Authentication flows
+- File upload and transcription
+- Billing and credit management
+- Error handling
+- Rate limiting
+
+## 🔧 Configuration
+
+Key environment variables (see `.env.example`):
+```bash
+SECRET_KEY=your_secret_key
+SQLALCHEMY_DATABASE_URL_LOCAL=mysql+pymysql://user:pass@localhost/db
+STRIPE_SECRET_KEY=sk_test_your_stripe_key
+RATE_LIMIT=100/minute
+MAX_REQUEST_SIZE=104857600  # 100MB
+```
+
+## 🎯 Pricing
+
+| Model | Accuracy | Speed | Cost per minute |
+|-------|----------|-------|----------------|
+| tiny | Basic | Fastest | $0.001 |
+| small | Good | Fast | $0.002 |
+| medium | Better | Moderate | $0.005 |
+| large | High | Slow | $0.01 |
+| large-v2 | Highest | Slowest | $0.012 |
+
+## 📞 Support
+
+- **Documentation**: Check the `docs/` folder
+- **Issues**: Create GitHub/GitLab issues
+- **Email**: faria.azim@speechmatic.ai
+- **API Status**: `GET /whisper/status`
+
+## 📄 License
+
+This project is proprietary software. See license terms for usage rights.
+
+---
+
+**🚀 Ready to transcribe? Check out our [User Guide](docs/USER_GUIDE.md) to get started!**

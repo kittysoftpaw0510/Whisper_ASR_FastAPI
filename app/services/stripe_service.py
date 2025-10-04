@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 import stripe
 
-from app.core.config import settings
+from app.config.config import settings
 from app.utils.conversions import dollars_to_cents, compute_credits
 from app.database.models.models import User
 

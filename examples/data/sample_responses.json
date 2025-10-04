@@ -1,0 +1,118 @@
+{
+  "auth_token_response": {
+    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "token_type": "bearer",
+    "expires_in": 3600
+  },
+  
+  "status_response": {
+    "status": "healthy",
+    "available_models": ["tiny", "base", "small", "medium", "large"],
+    "version": "1.0.0",
+    "uptime": 86400
+  },
+  
+  "balance_response": {
+    "balance": 1000,
+    "currency": "credits",
+    "last_updated": "2024-09-17T10:00:00Z"
+  },
+  
+  "transcription_response_english": {
+    "text": "Hello, this is a test of the Shobdo AI transcription service. The quick brown fox jumps over the lazy dog.",
+    "language": "en",
+    "duration": 8.5,
+    "model": "medium",
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 4.2,
+        "text": "Hello, this is a test of the Shobdo AI transcription service."
+      },
+      {
+        "start": 4.5,
+        "end": 8.5,
+        "text": "The quick brown fox jumps over the lazy dog."
+      }
+    ],
+    "confidence": 0.95,
+    "processing_time": 2.3
+  },
+  
+  "transcription_response_bengali": {
+    "text": "আমি বাংলায় কথা বলছি। এটি একটি পরীক্ষা।",
+    "language": "bn",
+    "duration": 5.2,
+    "model": "medium",
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 2.8,
+        "text": "আমি বাংলায় কথা বলছি।"
+      },
+      {
+        "start": 3.0,
+        "end": 5.2,
+        "text": "এটি একটি পরীক্ষা।"
+      }
+    ],
+    "confidence": 0.92,
+    "processing_time": 1.8
+  },
+  
+  "error_responses": {
+    "authentication_failed": {
+      "detail": "Invalid username or password"
+    },
+    
+    "insufficient_credits": {
+      "detail": "Insufficient credits. Current balance: 0 credits. Required: 1 credit."
+    },
+    
+    "file_too_large": {
+      "detail": "File size exceeds maximum limit of 25MB"
+    },
+    
+    "unsupported_format": {
+      "detail": "Unsupported audio format. Supported formats: wav, mp3, m4a, flac, ogg"
+    },
+    
+    "invalid_model": {
+      "detail": "Invalid model specified. Available models: tiny, base, small, medium, large"
+    },
+    
+    "rate_limit_exceeded": {
+      "detail": "Rate limit exceeded. Please wait before making another request."
+    }
+  },
+  
+  "batch_transcription_summary": {
+    "total_files": 5,
+    "successful": 4,
+    "failed": 1,
+    "total_duration": 45.6,
+    "total_processing_time": 12.3,
+    "credits_used": 4,
+    "results": [
+      {
+        "file": "audio1.wav",
+        "status": "success",
+        "text": "First audio file transcription...",
+        "language": "en",
+        "duration": 10.2
+      },
+      {
+        "file": "audio2.wav", 
+        "status": "success",
+        "text": "Second audio file transcription...",
+        "language": "en",
+        "duration": 8.7
+      },
+      {
+        "file": "audio3.wav",
+        "status": "failed",
+        "error": "File corrupted or unreadable"
+      }
+    ]
+  }
+}

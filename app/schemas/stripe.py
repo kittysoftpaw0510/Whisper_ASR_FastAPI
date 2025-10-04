@@ -1,6 +1,6 @@
 from typing import Optional
 from pydantic import BaseModel, Field, EmailStr, validator
-from ..core.config import settings
+from ..config.config import settings
 
 
 class CreatePaymentLinkRequest(BaseModel):

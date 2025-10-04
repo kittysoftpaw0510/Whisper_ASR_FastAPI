@@ -1,3 +1,6 @@
+# app/utils/dataset/dataset_download.py
+# Download the dataset for evaluation(multilingual).
+
 import os
 import requests
 from app.utils.gcs import GCSHelper
@@ -9,9 +12,11 @@ load_dotenv()
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "tmp")
 DATASET_DIR = os.path.join(PERSISTENT_DIR, "dataset")
 
-GCS_DATASET_DIR_URL = "upwork-temporary-access/dataset"
+GCS_DATASET_DIR_URL = "gs://upwork-temporary-access/dataset"
 
-GCS_CREDENTIAL_PATH = "path/to/credential.json"
+# GCS_CREDENTIAL_PATH = "path/to/credential.json"
+GCS_CREDENTIAL_PATH = os.getenv("GCS_CREDENTIAL_PATH", "credential.json")
+
 
 gcs = GCSHelper(GCS_CREDENTIAL_PATH)
 

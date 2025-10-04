@@ -11,7 +11,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Depends
 from sqlalchemy.orm import Session
 import stripe
 
-from app.core.config import settings
+from app.config.config import settings
 from app.schemas.stripe import CreatePaymentLinkRequest, CreatePaymentLinkResponse
 from app.services.stripe_service import (
     create_checkout_session,

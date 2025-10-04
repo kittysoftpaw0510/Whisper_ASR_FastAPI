@@ -8,7 +8,7 @@ routers, and configuration for the audio transcription service with Stripe integ
 from fastapi import Depends, FastAPI, Request
 from slowapi import Limiter
 
-from app.core.config import settings
+from app.config.config import settings
 from app.core.middleware import setup_all_middleware
 from app.core.dependencies import get_current_user
 from app.routers import auth, transcribe, stripe, billing

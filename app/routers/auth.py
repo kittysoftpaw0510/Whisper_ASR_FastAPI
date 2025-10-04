@@ -4,7 +4,7 @@ from jose import jwt
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.config.config import settings
 from app.database.schemas import schemas
 from app.utils.database import database_init
 from app.database.models import models

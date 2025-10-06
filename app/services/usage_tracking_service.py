@@ -4,6 +4,7 @@ Usage tracking service for monitoring API usage and managing billing credits.
 
 import json
 import logging
+import io
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
@@ -99,6 +100,22 @@ class UsageTrackingService:
         # Rough estimation: 1MB ≈ 1 minute of audio (varies by quality)
         mb_size = file_size_bytes / (1024 * 1024)
         return max(0.1, mb_size)  # Minimum 0.1 minutes
+    
+    def estimate_duration_actual(self, audio_data: bytes) -> float:
+        """
+        Estimate audio duration from actual audio data.
+        
+        Args:
+            audio_data: Audio data in bytes
+            
+        Returns:
+            Estimated duration in minutes
+        """
+        from pedalboard.io import AudioFile
+        with AudioFile(io.BytesIO(audio_data)) as f:
+            duration_seconds = f.frames / f.samplerate
+            duration_minutes = duration_seconds / 60.0
+            return max(0.1, duration_minutes)  # Minimum 0.1 minutes
     
     def record_usage(
         self, 

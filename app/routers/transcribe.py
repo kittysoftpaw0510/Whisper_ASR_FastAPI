@@ -25,6 +25,8 @@ router = APIRouter(prefix="/whisper", tags=["whisper"])
 transcription_service = TranscriptionService()
 usage_service = UsageTrackingService()
 
+# Config
+TIME_ESTIMATE_BY_ACTUAL_DURATION = True
 
 @router.get("/status")
 async def status() -> Dict[str, Any]:
@@ -68,7 +70,10 @@ async def transcribe(
     file_size_bytes = len(file_content)
 
     # Estimate duration for cost calculation
-    estimated_duration_minutes = usage_service.estimate_duration_from_file_size(file_size_bytes)
+    if (TIME_ESTIMATE_BY_ACTUAL_DURATION):
+        estimated_duration_minutes = usage_service.estimate_duration_actual(file_content)
+    else :
+        estimated_duration_minutes = usage_service.estimate_duration_from_file_size(file_size_bytes)
 
     # Check if user has sufficient credits
     required_credits = usage_service.calculate_cost(model_size, estimated_duration_minutes)

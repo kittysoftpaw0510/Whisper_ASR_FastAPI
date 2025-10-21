@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import List, Dict, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
+import unicodedata
 
 import numpy as np
 import jiwer
@@ -67,12 +68,61 @@ VAD_ONSET          = float(os.getenv("VAD_ONSET", "0.500"))
 VAD_OFFSET         = float(os.getenv("VAD_OFFSET", "0.363"))
 VAD_WORKERS_PER_GPU = int(os.getenv("VAD_WORKERS_PER_GPU", "3"))
 
+# Normalization toggles
+STRIP_DIACRITICS = os.getenv("STRIP_DIACRITICS", "1").strip() not in {"0", "false", "False"}
+
 # Languages without whitespace; WER computed at char-level for these
 NO_SPACE_LANGS = {"Japanese", "Chinese", "Thai", "Lao", "Khmer", "Burmese", "Tibetan"}
 
 # ---------------- Helpers ----------------
-def clean_text(s: Optional[str]) -> str:
-    return " ".join(re.sub(r"<\|.*?\|>", "", s or "").split())
+TAG_RE = re.compile(r"<\|.*?\|>")
+
+def remove_tags(s: Optional[str]) -> str:
+    return TAG_RE.sub("", s or "")
+
+def unicode_nfkc_casefold(s: str) -> str:
+    # Normalize (NFKC) then casefold to handle Unicode case-insensitive matching
+    return unicodedata.normalize("NFKC", s).casefold()
+
+def strip_diacritics(s: str) -> str:
+    if not STRIP_DIACRITICS:
+        return s
+    # Decompose then drop combining marks
+    decomp = unicodedata.normalize("NFKD", s)
+    return "".join(ch for ch in decomp if unicodedata.category(ch) != "Mn")
+
+def remove_punct_keep_space(s: str) -> str:
+    # Remove all characters in Unicode punctuation categories
+    return "".join(ch for ch in s if not unicodedata.category(ch).startswith("P"))
+
+def squeeze_spaces(s: str) -> str:
+    return " ".join(s.split())
+
+def normalize_for_eval(text: str, lang: Optional[str]) -> str:
+    """
+    Strong, multilingual-safe normalization:
+      - remove special tags
+      - NFKC + casefold
+      - optional diacritic stripping
+      - remove punctuation (unicode categories 'P*')
+      - normalize whitespace
+      - special handling for no-space languages
+    """
+    t = remove_tags(text or "")
+    t = unicode_nfkc_casefold(t)
+    t = strip_diacritics(t)
+    # For no-space languages, we remove spaces entirely to avoid spurious space penalties
+    if lang in NO_SPACE_LANGS:
+        # Remove punctuation and spaces
+        t = remove_punct_keep_space(t)
+        t = t.replace(" ", "")
+        # Also remove other common separators (just in case)
+        t = "".join(ch for ch in t if not unicodedata.category(ch).startswith("Z"))
+        return t
+    else:
+        t = remove_punct_keep_space(t)
+        t = squeeze_spaces(t)
+        return t
 
 def robust_load_json(path: str) -> Optional[dict]:
     try:
@@ -123,7 +173,8 @@ def read_reference(json_path: str) -> Optional[str]:
     if not isinstance(obj, dict):
         return None
     segs = [s for s in obj.get("AudioChunk", {}).get("Segments", []) if (s.get("Text") or "").strip()]
-    return clean_text(" ".join(s["Text"] for s in segs)) if segs else None
+    text = " ".join(s["Text"] for s in segs) if segs else None
+    return text
 
 def read_file_bytes(path: str) -> Optional[bytes]:
     try:
@@ -149,7 +200,7 @@ class FileJob:
     lang: str                 # name from JSON folder (e.g., "Hindi")
     lang_code: Optional[str]  # ISO-639-1 from audio path (e.g., "hi")
     base: str
-    ref: str
+    ref: str                  # raw reference (not normalized yet)
     audio_path: str
     size_bytes: int
 
@@ -158,7 +209,7 @@ class PreprocIndex:
     lang: str
     lang_code: Optional[str]
     base: str
-    ref: str
+    ref: str                  # raw reference (not normalized yet)
     chunks: List[str]   # ordered chunk .wav paths
 
 def merge_transcripts(transcripts: List[str], overlap_words: int = 10) -> str:
@@ -225,10 +276,12 @@ def find_jobs() -> Tuple[List[FileJob], int, int]:
 
     selected: List[Tuple[str,str,int]] = []
     for lang, arr in by_lang.items():
+        arr.sort(key=lambda x: x[2], reverse=True)
         take = arr[:min(NUM_FILES_PER_LANG, len(arr))]
         selected.extend(take)
 
-    selected.sort(key=lambda x: x[2], reverse=True)  # largest first
+    # Largest first overall
+    selected.sort(key=lambda x: x[2], reverse=True)
 
     jobs: List[FileJob] = []
     for base, ap, sz in selected:
@@ -237,8 +290,9 @@ def find_jobs() -> Tuple[List[FileJob], int, int]:
         if not ref:
             continue
         _, _, code = audio_index[base]
-        jobs.append(FileJob(lang=lang, lang_code=code, base=base, ref=ref.lower(),
-                            audio_path=ap, size_bytes=sz))
+        jobs.append(FileJob(
+            lang=lang, lang_code=code, base=base, ref=ref, audio_path=ap, size_bytes=sz
+        ))
     return jobs, len(audio_files), len(json_files)
 
 # ---------------- VAD GPU discovery ----------------
@@ -306,7 +360,7 @@ def preprocess_to_disk_vad_multi_gpu(jobs: List[FileJob]) -> List[PreprocIndex]:
         chunk_paths.sort()
         return PreprocIndex(job.lang, job.lang_code, job.base, job.ref, chunk_paths)
 
-    # ---- original parallel scheduling & collection ----
+    # ---- scheduling ----
     executors: Dict[str, ThreadPoolExecutor] = {
         dev: ThreadPoolExecutor(max_workers=VAD_WORKERS_PER_GPU) for dev in devices
     }
@@ -340,7 +394,7 @@ def preprocess_to_disk_vad_multi_gpu(jobs: List[FileJob]) -> List[PreprocIndex]:
                 f.write(json.dumps({
                     "lang": idx.lang, "lang_code": idx.lang_code,
                     "base": idx.base, "ref": idx.ref, "chunks": idx.chunks
-                }) + "\n")
+                }, ensure_ascii=False) + "\n")
         print(f"Preproc manifest: {man}")
     except Exception:
         pass
@@ -382,7 +436,8 @@ async def transcribe_from_preprocessed(
                 lat = time.perf_counter() - t0
 
                 if r and r.get("success"):
-                    return clean_text(r.get("text") or ""), dur, lat
+                    # keep raw hypothesis; normalization happens later
+                    return (remove_tags(r.get("text") or ""), dur, lat)
                 return "", dur, lat
         except Exception:
             return "", 0.0, 0.0
@@ -406,6 +461,63 @@ async def transcribe_from_preprocessed(
         return index, False, "", dur_sum, lat_sum, lat_cnt
 
     return index, True, merge_transcripts(texts, overlap_words=10), dur_sum, lat_sum, lat_cnt
+
+# ---------------- Metrics helpers ----------------
+
+def _lists_for_jiwer(
+    refs: List[str],
+    hyps: List[str],
+    lang: Optional[str]
+) -> Tuple[List[str], List[str], bool]:
+    """
+    Prepare reference and hypothesis lists for jiwer.
+
+    Returns:
+      refs_prep, hyps_prep, wer_char_level
+    """
+    # Normalize per item with language-aware rules
+    refs_norm = [normalize_for_eval(r, lang) for r in refs]
+    hyps_norm = [normalize_for_eval(h, lang) for h in hyps]
+
+    # For no-space languages, WER is computed at character level (tokenized into space-separated chars)
+    if lang in NO_SPACE_LANGS:
+        refs_tok = [char_tokenize(x) for x in refs_norm]
+        hyps_tok = [char_tokenize(x) for x in hyps_norm]
+        return refs_tok, hyps_tok, True
+
+    # Otherwise, use the (space-delimited) normalized text directly
+    return refs_norm, hyps_norm, False
+
+def compute_wer_cer(
+    refs: List[str],
+    hyps: List[str],
+    lang: Optional[str]
+) -> Tuple[float, float]:
+    """
+    Computes WER and CER with robust normalization and language-aware rules.
+    Returns WER (%), CER (%)
+    """
+    if not refs:
+        return float("nan"), float("nan")
+
+    refs_prep, hyps_prep, wer_char_level = _lists_for_jiwer(refs, hyps, lang)
+
+    # WER
+    wer = jiwer.wer(refs_prep, hyps_prep) * 100.0
+
+    # CER: always truly character-level, with spaces removed for no-space languages
+    if lang in NO_SPACE_LANGS:
+        # Remove all whitespace to avoid space penalties
+        refs_char = ["".join(x.split()) for x in refs_prep]
+        hyps_char = ["".join(x.split()) for x in hyps_prep]
+        cer = jiwer.cer(refs_char, hyps_char) * 100.0
+    else:
+        cer = jiwer.cer(refs_prep, hyps_prep) * 100.0
+
+    return wer, cer
+
+def nan_guard_round(x: float, nd: int):
+    return (round(x, nd) if x == x else "-")
 
 # ---------------- Orchestrator ----------------
 async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
@@ -438,6 +550,7 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
 
         tasks = [asyncio.create_task(_one_index(idx)) for idx in indices]
 
+        # Accumulators per language
         lang_acc: Dict[str, Dict[str, List[str] or float or int]] = {}
         failures = 0
 
@@ -467,7 +580,7 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
 
                 if ok:
                     agg["refs"].append(idx.ref)
-                    agg["hyps"].append(hyp.lower())
+                    agg["hyps"].append(hyp)
                 else:
                     failures += 1
                     if isinstance(hyp, str) and hyp.startswith("__ERR__:"):
@@ -480,6 +593,13 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
 
         # summarize per language
         rows = []
+        # Global accumulators for ALL row (micro-averaged via jiwer on concatenated lists)
+        all_refs_all_langs: List[str] = []
+        all_hyps_all_langs: List[str] = []
+        total_dur = 0.0
+        total_lat_sum = 0.0
+        total_lat_cnt = 0
+
         for lang, d in lang_acc.items():
             refs, hyps = d["refs"], d["hyps"]
             dur = d["dur"]
@@ -487,14 +607,7 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
             lat_cnt = d["lat_cnt"]
 
             if refs:
-                # WER: tokenization adjustment for no-space languages
-                if lang in NO_SPACE_LANGS:
-                    refs_c = [char_tokenize(t) for t in refs]
-                    hyps_c = [char_tokenize(t) for t in hyps]
-                    wer = jiwer.wer(refs_c, hyps_c) * 100.0
-                else:
-                    wer = jiwer.wer(refs, hyps) * 100.0
-                cer = jiwer.cer(refs, hyps) * 100.0
+                wer, cer = compute_wer_cer(refs, hyps, lang)
             else:
                 wer = cer = float("nan")
 
@@ -503,11 +616,40 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
 
             rows.append([
                 model_size, lang,
-                round(wer, 2) if wer == wer else "-",    # NaN guard
-                round(cer, 2) if cer == cer else "-",
-                round(rtf, 3) if rtf == rtf else "-",
-                round(avg_lat, 3) if avg_lat == avg_lat else "-",
+                nan_guard_round(wer, 2),
+                nan_guard_round(cer, 2),
+                nan_guard_round(rtf, 3),
+                nan_guard_round(avg_lat, 3),
             ])
+
+            # Accumulate for ALL row using normalized text with language-aware normalization
+            refs_norm = [normalize_for_eval(r, lang) for r in refs]
+            hyps_norm = [normalize_for_eval(h, lang) for h in hyps]
+            all_refs_all_langs.extend(refs_norm)
+            all_hyps_all_langs.extend(hyps_norm)
+            total_dur += float(dur)
+            total_lat_sum += float(lat_sum)
+            total_lat_cnt += int(lat_cnt)
+
+        # ALL (micro) row across all languages
+        if all_refs_all_langs:
+            # For ALL, we compute word-level WER over normalized strings as-is.
+            # This naturally mixes languages; for no-space languages, spaces were removed in normalization,
+            # so ALL-wer is well-defined.
+            all_wer = jiwer.wer(all_refs_all_langs, all_hyps_all_langs) * 100.0
+            # CER at character level over normalized text
+            all_cer = jiwer.cer(all_refs_all_langs, all_hyps_all_langs) * 100.0
+            all_rtf = (total_lat_sum / total_dur) if total_dur > 0 else float("nan")
+            all_avg_lat = (total_lat_sum / total_lat_cnt) if total_lat_cnt > 0 else float("nan")
+
+            rows.append([
+                model_size, "ALL",
+                nan_guard_round(all_wer, 2),
+                nan_guard_round(all_cer, 2),
+                nan_guard_round(all_rtf, 3),
+                nan_guard_round(all_avg_lat, 3),
+            ])
+
         all_rows.extend(rows)
 
         if rows:
@@ -519,14 +661,23 @@ async def evaluate_async(model_sizes = EVALUATION_MODEL_SIZES):
             print("-" * (sum(widths) + 3 * (len(header) - 1)), flush=True)
             for r in rows:
                 print(" | ".join(str(r[i]).ljust(widths[i]) for i in range(len(header))), flush=True)
-            
-            # save CSV
+
+            # save CSV with UTF-8 and headers
             results_np = np.array(rows, dtype=object)
             np.savetxt(model_csv, results_np, delimiter=",", fmt="%s",
                        header=",".join(header), comments="")
             print(f"\nSaved: {model_csv}", flush=True)
         else:
             print(f"[{model_size}] No successful files for this model.", flush=True)
+
+    # Optionally, save a combined file across models
+    if all_rows:
+        combined_csv = os.path.join(OUTPUT_DIR, "evaluation_results_all_models.csv")
+        header = ["Model", "Language", "WER (%)", "CER (%)", "RTF", "Avg Latency (s)"]
+        results_np = np.array(all_rows, dtype=object)
+        np.savetxt(combined_csv, results_np, delimiter=",", fmt="%s",
+                   header=",".join(header), comments="")
+        print(f"\nSaved combined: {combined_csv}", flush=True)
 
 
 # Standalone

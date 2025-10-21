@@ -132,13 +132,13 @@ cleanup
 
 # ----- Whisper Medium -----
 log "=== Starting Whisper Medium ==="
-start_vllm "tmp/models/whisper-medium-finetuned" 8001 "${TP_SIZE}" "vllm_medium.log"
+start_vllm "tmp/models/whisper-medium-finetuned" 8003 "${TP_SIZE}" "vllm_medium.log"
 run_eval "medium-finetuned"
 cleanup
 
 # ----- Whisper Large-v2 -----
 log "=== Starting Whisper Large-v2 ==="
-start_vllm "tmp/models/whisper-large-v2-finetuned" 8002 "${TP_SIZE}" "vllm_large_v2.log"
+start_vllm "tmp/models/whisper-large-v2-finetuned" 8004 "${TP_SIZE}" "vllm_large_v2.log"
 run_eval "large-v2-finetuned"
 cleanup
 

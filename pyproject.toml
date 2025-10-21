@@ -7,7 +7,7 @@ name = "api-shobdo-ai"
 version = "1.0.0"
 description = "Advanced AI-powered audio transcription service using Whisper models with vLLM optimization"
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10.0,<3.13.0"
 license = {text = "Proprietary"}
 authors = [
     {name = "Faria Azim", email = "faria.azim@speechmatic.ai"}

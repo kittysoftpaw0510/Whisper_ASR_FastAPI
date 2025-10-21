@@ -3,7 +3,7 @@ fastapi==0.116.1
 uvicorn[standard]==0.35.0
 
 # Machine Learning
-torch==2.7.1
+torch
 transformers==4.55.4
 
 # Audio processing
@@ -58,6 +58,6 @@ mlflow
 peft
 numpy<=2.1
 pyarrow>=16.1.0,<18
-torchcodec
+torchcodec==0.8.0
 whisperx
 evaluate
